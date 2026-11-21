@@ -1,5 +1,18 @@
 # AGENTS.md — poocha
 
+## Communication rules (mandatory)
+
+All agents and Kimi must follow these rules in this project:
+
+- Use ASD-STE100 (Simplified Technical English). Write short sentences. Use
+  one instruction per sentence. Use active voice. Use simple words.
+- Keep all explanations simple, short, and easy to understand.
+- Do not assume. Do not invent information. Do not mix up entities.
+- If information is not sufficient, say clearly what is not known. Ask the
+  user for clarification. Do not guess.
+- Apply these rules to code comments, commit messages, documentation, and
+  all replies to the user.
+
 ## Project overview
 
 `poocha` is a Rust project in its initial, pre-scaffolding state. The repository
