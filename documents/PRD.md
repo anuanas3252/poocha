@@ -49,7 +49,7 @@ discussed in this order, because later items depend on earlier ones:
 1. Windowing crate (decided, see below)
 2. PTY handling (decided, see below)
 3. VT parser (decided, see below)
-4. Sync vs. async
+4. Sync vs. async (decided, see below)
 5. Font rasterizer and font discovery
 6. Config syntax
 7. Settings GUI approach
@@ -97,7 +97,8 @@ discussed in this order, because later items depend on earlier ones:
   shell integration is the main source. On Unix, poocha can also read
   the foreground process from the PTY. The Windows method is not checked
   yet.
-- How poocha reads the PTY: decided by "Sync vs. async".
+- How poocha reads the PTY: blocking reads on a reader thread (see
+  "Sync vs. async").
 - Code reuse: Ghostty `src/pty.zig` (MIT, Unix and ConPTY) and WezTerm
   `portable-pty` (MIT) can be reused with attribution.
 - Facts checked on 2026-11-23:
@@ -135,6 +136,37 @@ discussed in this order, because later items depend on earlier ones:
     no Sixel code in `src/terminal`.
   - Rust bindings for `libghostty-vt` are third-party only (`ghostty-vt`
     0.9.0).
+
+### Sync vs. async (decided 2026-11-23)
+
+- Model: sync, with threads and blocking I/O (the Ghostty model). There
+  is no async runtime on the hot path (PTY, parser, renderer).
+- Core crate: no I/O and no threads. It takes bytes and changes the
+  terminal state. M1 tests run with no PTY.
+- Threads:
+  - Each terminal: one reader thread with blocking reads, and one writer
+    thread.
+  - Each window: one render thread (feature 1).
+  - Main thread: the winit event loop, because macOS requires it. Other
+    threads wake it through the winit event-loop proxy.
+- Messages between threads: channels. The crate is defined at design
+  time.
+- Network features (51, 61, and possibly 38): each feature picks its
+  library at its own design. If a feature uses an async runtime, that
+  runtime runs on its own background thread.
+- If many splits cause too many threads, poocha can move to one
+  event-loop thread for all terminals (the Kitty model). The thin PTY
+  layer keeps this change local.
+- Facts checked on 2026-11-23:
+  - Ghostty: for each terminal, an `io-reader` thread (blocking reads)
+    and a writer thread (libxev event loop). Also a renderer thread.
+  - Kitty: one `io_loop` thread for all terminals, and a `talk_loop`
+    thread.
+  - Alacritty: one "PTY reader" thread for each terminal, with the
+    `polling` crate.
+  - None of the three uses an async runtime.
+  - Windows: anonymous pipes do not support overlapped I/O (comment in
+    `../ghostty/src/pty.zig`). Blocking threads work with them.
 
 ## Approved features
 
@@ -687,7 +719,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide font rasterizer and discovery, sync vs. async, config syntax. The windowing crate, PTY handling, and VT parser are decided (see "Technical decisions"). | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide font rasterizer and discovery, config syntax. The windowing crate, PTY handling, VT parser, and sync vs. async are decided (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
