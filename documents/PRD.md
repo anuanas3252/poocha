@@ -104,7 +104,9 @@ discussed in this order, because later items depend on earlier ones:
   - `portable-pty` 0.9.0: last crate release 2025-02-11.
   - `alacritty_terminal` 0.26.0 has a `tty` module, but it brings a full
     terminal core.
-  - WezTerm loads a bundled `conpty.dll` first, then `kernel32.dll`.
+  - WezTerm first checks that `kernel32.dll` has ConPTY. Then it uses a
+    bundled `conpty.dll` if one exists. If not, it uses the system
+    ConPTY.
   - Microsoft publishes `Microsoft.Windows.Console.ConPTY` on NuGet. The
     latest version is 1.26.261109003-preview. Its license is not checked.
 
