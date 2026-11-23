@@ -71,7 +71,9 @@ the key points:
   PRD section "Build order" sets milestones M0–M7.
 - **Platforms in development:** Linux, macOS, and Windows get equal
   priority from the start. CI builds and tests all three.
-- **Settings:** a text config file (Kitty style) and a settings GUI.
+- **Settings:** a plain text config file and a settings GUI. Syntax:
+  `key = value`, one setting on each line, `#` comments on their own
+  lines, repeated keys for lists.
 
 ## Current state
 
@@ -134,9 +136,8 @@ Never commit credentials.
 The PRD does not decide these items. **Ask the user before you commit to any
 of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. Config file syntax
-2. Settings GUI approach (GPU-drawn or native) and platforms
-3. Crate layout (decided: the terminal core is a separate crate with no UI
+1. Settings GUI approach (GPU-drawn or native) and platforms
+2. Crate layout (decided: the terminal core is a separate crate with no UI
    code; the rest is open)
 
 Keep this file consistent with `CLAUDE.md`.

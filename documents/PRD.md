@@ -38,7 +38,7 @@ also an advanced terminal for power users.
 | Language | Rust |
 | Platforms | Linux, macOS, Windows (Windows 10 version 1809 or newer) |
 | UI approach | Custom GPU UI (draw everything ourselves, like Kitty) |
-| Settings | Text config file (Kitty style) **plus** a settings GUI |
+| Settings | Plain text config file **plus** a settings GUI. The syntax is in "Technical decisions". |
 | Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The rest of the crate layout is defined at design time. |
 
 ## Technical decisions
@@ -51,7 +51,7 @@ discussed in this order, because later items depend on earlier ones:
 3. VT parser (decided, see below)
 4. Sync vs. async (decided, see below)
 5. Font rasterizer and font discovery (decided, see below)
-6. Config syntax
+6. Config syntax (decided, see below)
 7. Settings GUI approach
 8. Crate layout (the rest)
 
@@ -201,6 +201,33 @@ discussed in this order, because later items depend on earlier ones:
   - Ghostty uses CoreText on macOS, fontconfig + FreeType on Linux, and
     FreeType with a font-folder scanner on Windows. Kitty uses CoreText
     on macOS and fontconfig + FreeType on Linux.
+
+### Config syntax (decided 2026-11-23)
+
+- The config is a plain text file. The framing decision "Kitty style"
+  means a plain text file like Kitty's, not Kitty's exact syntax (owner
+  clarification, 2026-11-23).
+- Syntax: `key = value`, one setting on each line. Example:
+  `font-size = 12`.
+- Comments: lines that start with `#`. Comments are on their own lines.
+- Lists: repeat the key. Example: one `keybind = ...` line for each
+  keybinding.
+- Includes: a key loads another file. Theme files use the same syntax.
+- Command line: flags use the same names (`--key=value`).
+- Settings GUI: it changes only the lines that it edits. It keeps the
+  user's comments and the order of the lines.
+- Parser: poocha's own small parser. Each error shows the line number
+  (feature 28).
+- Defined at design time: the key naming (`font-size` or `font_size`)
+  and per-OS settings.
+- Facts checked on 2026-11-23:
+  - Kitty: `key value`. Comments after a value are "not generally
+    supported". Includes: `include`, `globinclude`, `envinclude`,
+    `geninclude`.
+  - Ghostty: `key = value`. Repeated keys make lists. `config-file`
+    includes a file. Theme files use "the same syntax and same
+    configuration options".
+  - Alacritty: TOML.
 
 ## Approved features
 
@@ -755,7 +782,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide config syntax. The windowing crate, PTY handling, VT parser, sync vs. async, and fonts are decided (see "Technical decisions"). | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. The M0 decisions are made: windowing, PTY handling, VT parser, sync vs. async, fonts, and config syntax (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
