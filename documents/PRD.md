@@ -427,10 +427,12 @@ Features 56–60 need shell integration (feature 14). Owner decision,
 - Ctrl+C copies when text is selected. With no selection, Ctrl+C goes
   to the program as usual (interrupt).
 - Ctrl+V pastes.
-- Open: is this the default, or only an option? Not decided.
-- Open: Ctrl+V also has a job in shells (insert the next key literally)
-  and in vim (block select). The design must give another way to send
-  Ctrl+V to the program.
+- Default: on. A setting turns it off. Reason: beginners expect these
+  keys. Power users can turn it off.
+- Ctrl+V also has a job in shells (insert the next key literally) and
+  in vim (block select). To send Ctrl+V to the program, the user presses
+  a key that sends key codes (feature 30). The default key is defined
+  at design time.
 
 **53. Visible menus**
 
