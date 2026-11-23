@@ -36,7 +36,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Mission:** easy for beginners, and advanced for power users. Minimal UI look (this does not limit scope), optimal performance, multi-OS.
 - **Vision:** attract more people to use the terminal.
 - **Design principle:** poocha can change old terminal *UI* conventions. It must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so existing programs work.
-- **New ways to use the terminal:** PRD features 52–61. The main new idea is command blocks (features 56 and 57).
+- **New ways to use the terminal:** PRD features 52–64. The main new idea is command blocks (features 56 and 57).
 - **AI assistant (feature 61):** off by default. It only suggests, and the user runs the command. The user picks a cloud provider (own API key) or a local model. poocha runs no AI service.
 - **Shell integration:** bash, zsh, fish, and PowerShell.
 - **Language:** Rust.

@@ -28,7 +28,7 @@ also an advanced terminal for power users.
   compatible. Existing programs such as `vim`, `htop`, and `ssh` must
   work.
 - The first approved new UI ideas are in "New ways to use the terminal"
-  (features 52–61). The main new idea is command blocks (features 56
+  (features 52–64). The main new idea is command blocks (features 56
   and 57). More ideas will be discussed during the project.
 
 ## Framing decisions
@@ -419,14 +419,16 @@ These features were planned for v2. The owner moved them into v1 on
 ### New ways to use the terminal
 
 These features change UI conventions. They do not change protocols.
-Features 56–60 need shell integration (feature 14). Owner decision,
-2026-11-23.
+Features 56–60, 62, and 63 need shell integration (feature 14). Owner
+decision, 2026-11-23.
 
 **52. Modern copy and paste**
 
 - Ctrl+C copies when text is selected. With no selection, Ctrl+C goes
   to the program as usual (interrupt).
 - Ctrl+V pastes.
+- macOS: both key sets work. Cmd+C / Cmd+V copy and paste. Ctrl+C /
+  Ctrl+V work as described above.
 - Default: on. A setting turns it off. Reason: beginners expect these
   keys. Power users can turn it off.
 - Ctrl+V also has a job in shells (insert the next key literally) and
@@ -510,6 +512,45 @@ Features 56–60 need shell integration (feature 14). Owner decision,
 - Reference: neither reference project has built-in AI. Kitty's docs
   list a third-party kitten, `gattino` (`../kitty/docs/kittens/custom.rst`).
 
+**62. Autocomplete popup**
+
+- While the user types, a popup shows commands, flags, and files.
+  Example: for `git ch`, it shows `checkout` and `cherry-pick`.
+- Data: the shell's own completion engine. Shell integration asks the
+  shell for completions and sends them to poocha.
+- This uses a private escape sequence between poocha and its own shell
+  scripts. Existing protocols do not change.
+- Over SSH, it works when the shell integration is on the remote server
+  (feature 36).
+- The popup shows only at the shell prompt. It never shows in other
+  programs, such as vim.
+- Shells: fish (`complete -C`) and PowerShell (`TabExpansion2`) first.
+  For bash and zsh, a spike (a short test project) decides the method.
+- Open: the shell's Tab completion and the popup can show at the same
+  time. The design must solve this.
+- Reference: neither reference project has this. `microsoft/inshellisense`
+  (MIT) and `withfig/autocomplete` (MIT) use a different method:
+  completion specs. The Fig specs contain JavaScript functions.
+
+**63. Command help**
+
+- The user hovers over a command name and sees a short description.
+  Example: `tar` shows "an archiving utility".
+- Sources:
+  - Linux and macOS: local man pages (`whatis`).
+  - Windows: PowerShell `Get-Help`.
+  - When the AI assistant (feature 61) is on, it can explain more.
+- Open: how well `Get-Help` covers programs that are not PowerShell
+  commands is not checked.
+
+**64. Command editor overlay**
+
+- The user opens a multi-line text box and writes a command.
+- poocha pastes the text into the prompt without Enter. The shell keeps
+  control, so shell features do not break.
+- Open: it is not known if PowerShell supports bracketed paste (mode
+  2004). Without it, multi-line text can run line by line.
+
 ## Deferred features
 
 No deferred feature has a target version. "Not set" means we may add the
@@ -526,10 +567,8 @@ feature later.
 | GUI translations | Not set | Feature 29 makes the UI ready for translations. |
 | Protocols that only one reference project supports | Not set | Decided during VT parser design. See `target-system.md` section 4.1. |
 | Other features in `target-system.md` section 4 | Not set | All items in section 4 that this PRD does not list. |
-| Autocomplete popup | Not set | An IDE-style list of commands, flags, and files while the user types. poocha must understand each shell. Separate decision. |
-| Command help | Not set | A short description when the user hovers over a command name. Needs a data source, such as man pages or a database. The licenses are not known. Separate decision. |
+| tldr-pages for command help | Not set | Example pages for feature 63. The pages are CC BY 4.0, so poocha must give attribution. Needs a way to bundle or download the pages. |
 | AI chat panel | Not set | A chat panel next to the terminal. It extends the AI assistant (feature 61). |
-| Own input editor | Not set | poocha replaces the shell's line editor with a text-box editor. Risk: it can break shell features such as custom keybindings or vi mode. Separate decision. |
 
 ## Rejected features
 
@@ -541,6 +580,7 @@ feature later.
 | Kitty's separate tools | `icat`, `choose-files`, `panel`, `desktop-ui`, `remote_file`, hyperlinked grep, `edit-in-kitty`, `clone-in-kitty`, notify and clipboard CLIs. They are separate programs, not terminal features. |
 | Window logo | An image drawn over each window (Kitty). Low value for users. |
 | AI agent mode | The AI runs commands by itself. Prompt injection makes this dangerous: text in a file or web page can tell the model to do bad things. Rejected for now. |
+| Own input editor (full replacement) | poocha's text box replaces the shell's line editor. It breaks shell features: custom keybindings, vi mode, Ctrl+R history search, Tab completion, and plugin syntax highlighting. Rejected for now. Feature 64 is the lighter version. |
 
 ## Build order
 
@@ -556,7 +596,7 @@ CI builds and tests all three platforms in every milestone.
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
-| M4 | Power users | 10, 20, 30, 31, 33, 40, 41, 42, 43, 45, 48, 49, 55, 59, 60 | Power users can customize poocha. |
+| M4 | Power users | 10, 20, 30, 31, 33, 40, 41, 42, 43, 45, 48, 49, 55, 59, 60, 62, 63, 64 | Power users can customize poocha. |
 | M5 | Graphics | 17, 34, 35, 44 | Images and custom shaders. |
 | M6 | Settings GUI and sessions | Settings GUI, 11, 12, 47, 50, 54, 61 | Beginners need no file editing. |
 | M7 | Remote and platform | 36, 37, 38, 39, 51 | SSH, scripting, and OS integration. |
@@ -570,7 +610,7 @@ CI builds and tests all three platforms in every milestone.
   cheap to plan early and expensive to add later.
 - Dependencies:
   - Shell integration (14) comes before the command-finished
-    notification (46) and features 56–60.
+    notification (46), features 56–60, and features 62 and 63.
   - The SSH helper (36) comes before file transfer (37).
   - The remote control API (38) comes before AppleScript (39).
   - The settings GUI comes before the font chooser (50).
@@ -588,7 +628,7 @@ CI builds and tests all three platforms in every milestone.
 ## Notes and risks
 
 - Scope: v1 scope grew during discussion. On 2026-11-23 the owner moved
-  all v2 items into v1, so there is no v2 plan. v1 now has 61 features.
+  all v2 items into v1, so there is no v2 plan. v1 now has 64 features.
   Expect a long first release. The "Minimal" goal applies to the UI look
   only, not to the scope.
 - Images: Sixel and the Kitty graphics protocol are both in v1.
@@ -601,3 +641,5 @@ CI builds and tests all three platforms in every milestone.
   chosen (feature 23).
 - PowerShell: neither reference project has PowerShell integration
   (feature 14). poocha must design it with no reference code.
+- Autocomplete (feature 62): there is no verified method yet to get
+  completions from bash and zsh. A spike decides this.
