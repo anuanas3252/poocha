@@ -50,6 +50,9 @@ the key points:
 - **Text shaping:** `rustybuzz`.
 - **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native
   macOS menu bar. poocha draws all other menus (no GTK).
+- **VT parser and terminal state:** poocha's own parser in Rust (a port
+  of Ghostty's design, MIT, with attribution) and its own grid,
+  scrollback, and modes in the core crate.
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`.
   Windows: ConPTY, a bundled one first (after a license check), then
   the system one.
@@ -108,7 +111,9 @@ clippy-clean code.
 
 ## Testing instructions
 
-No tests exist yet. The test strategy is not decided.
+No tests exist yet. The PRD sets the tests for the terminal core: unit
+tests for each sequence, fuzz tests for the parser, and `vttest`, from
+M1. The rest of the test strategy is not decided.
 
 ## Security considerations
 
@@ -121,12 +126,11 @@ Never commit credentials.
 The PRD does not decide these items. **Ask the user before you commit to any
 of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. VT parser (write our own or use a crate)
-2. Sync vs. async
-3. Font rasterization and font discovery (`rustybuzz` only shapes text)
-4. Config file syntax
-5. Settings GUI approach (GPU-drawn or native) and platforms
-6. Crate layout (decided: the terminal core is a separate crate with no UI
+1. Sync vs. async
+2. Font rasterization and font discovery (`rustybuzz` only shapes text)
+3. Config file syntax
+4. Settings GUI approach (GPU-drawn or native) and platforms
+5. Crate layout (decided: the terminal core is a separate crate with no UI
    code; the rest is open)
 
 Keep this file consistent with `CLAUDE.md`.

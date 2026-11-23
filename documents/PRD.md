@@ -48,7 +48,7 @@ discussed in this order, because later items depend on earlier ones:
 
 1. Windowing crate (decided, see below)
 2. PTY handling (decided, see below)
-3. VT parser
+3. VT parser (decided, see below)
 4. Sync vs. async
 5. Font rasterizer and font discovery
 6. Config syntax
@@ -109,6 +109,32 @@ discussed in this order, because later items depend on earlier ones:
     ConPTY.
   - Microsoft publishes `Microsoft.Windows.Console.ConPTY` on NuGet. The
     latest version is 1.26.261109003-preview. Its license is not checked.
+
+### VT parser and terminal state (decided 2026-11-23)
+
+- Parser: poocha's own parser in Rust, in the terminal core crate.
+  - It ports Ghostty's parser and SIMD design (MIT), with attribution.
+    Sources: `../ghostty/src/terminal/Parser.zig`,
+    `../ghostty/src/simd/vt.zig`.
+  - Reason: the parser is small (Ghostty's `Parser.zig` has 1128
+    lines). poocha needs APC (Kitty graphics), DCS (Sixel, XTGETTCAP,
+    DECRQSS), and a fast path for plain text.
+- Terminal state: poocha's own grid, scrollback, and modes, in the core
+  crate. poocha does not use `alacritty_terminal` or `libghostty-vt`.
+  - Reason: neither has Sixel. Neither is a Rust core that poocha
+    controls.
+- Tests from M1:
+  - Unit tests for each sequence.
+  - Fuzz tests for the parser.
+  - `vttest` for conformance.
+- Facts checked on 2026-11-23:
+  - `vte` 0.15.0 drops APC strings (its `SosPmApcString` state ignores
+    the data).
+  - GitHub code search finds no "sixel" in the Alacritty repo.
+  - `libghostty-vt` 1.0.1 (2026-11-11) is Zig with a C API. Ghostty has
+    no Sixel code in `src/terminal`.
+  - Rust bindings for `libghostty-vt` are third-party only (`ghostty-vt`
+    0.9.0).
 
 ## Approved features
 
@@ -661,7 +687,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide VT parser, font rasterizer and discovery, sync vs. async, config syntax. The windowing crate and PTY handling are decided (see "Technical decisions"). | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide font rasterizer and discovery, sync vs. async, config syntax. The windowing crate, PTY handling, and VT parser are decided (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
@@ -717,3 +743,5 @@ CI builds and tests all three platforms in every milestone.
 - ConPTY: check the license of the bundled ConPTY before poocha ships
   it. Without a license that allows it, poocha uses the system ConPTY
   only.
+- Ported Ghostty code: keep the MIT copyright notice and attribution in
+  each ported file.
