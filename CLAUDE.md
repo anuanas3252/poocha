@@ -20,22 +20,62 @@ These rules apply to every response and explanation, from the main session and f
 
 When you start a subagent, include these rules in its prompt.
 
+## Project documents
+
+Read these files before you do design or code work:
+
+- `documents/PRD.md`: the product requirements. It holds only decisions that the project owner approved.
+- `documents/target-system.md`: an analysis of Ghostty and Kitty (features, languages, platforms).
+
+Do not add a decision to `PRD.md` until the owner approves it.
+
+## Product summary
+
+poocha is a terminal emulator. The PRD is the source of truth. These are the key points:
+
+- **Mission:** easy for beginners, and advanced for power users. Minimal UI look (this does not limit scope), optimal performance, multi-OS.
+- **Vision:** attract more people to use the terminal.
+- **Design principle:** poocha can change old terminal *UI* conventions. It must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so existing programs work.
+- **Language:** Rust.
+- **Platforms:** Linux, macOS, Windows.
+- **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
+- **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal renders to an off-screen texture first.
+- **Text shaping:** `rustybuzz`.
+- **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
+- **Scope:** all approved features are in v1. There is no v2 plan. The PRD section "Build order" sets milestones M0–M7.
+- **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
+- **Settings:** a text config file (Kitty style) and a settings GUI.
+
+## Open decisions
+
+The PRD does not decide these items. **Ask the user before you commit to any of them:**
+
+- Windowing crate (OS windows and input events)
+- PTY handling (Unix PTY and Windows ConPTY)
+- VT parser (write our own or use a crate)
+- Font rasterization and font discovery (`rustybuzz` only shapes text)
+- Sync vs. async
+- Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
+- Settings GUI approach (GPU-drawn or native) and platforms
+- Config file syntax
+
 ## Current state
 
-`poocha` is an empty Rust project. The only committed files are a one-line `README.md` and Cargo's generated `.gitignore`. There is no `Cargo.toml`, no `src/`, and no code yet, so there is no architecture to describe. Update this file once the crate is scaffolded.
+There is no code yet. The committed files are `README.md`, `.gitignore`, `AGENTS.md`, and `CLAUDE.md`. There is no `Cargo.toml` and no `src/`.
 
-The Rust toolchain is **not installed** on this machine (no `cargo`/`rustc` on PATH, no `~/.rustup`). Install it via rustup before running any Cargo command.
+The Rust toolchain is **not installed** on this machine (no `cargo`/`rustc` on PATH, no `~/.rustup`). Install it via rustup before you run a Cargo command.
 
-## Intended direction (unconfirmed)
+## Reference projects
 
-The parent directory is `Poocha Terminal/`, and it holds full clones of two terminal emulators next to this repo:
+The parent directory `Poocha Terminal/` holds two terminal emulators next to this repo:
 
 - `../ghostty`: Ghostty (Zig, **MIT**)
-- `../kitty`: kitty (C/Python/Go, **GPL-3.0**)
+- `../kitty`: Kitty (C/Python/Go, **GPL-3.0**)
 
-Together they suggest poocha is meant to be a terminal emulator and that these clones are reference material. They are not part of this repo, so don't edit them. Reading them for design ideas is fine. Don't copy code from `../kitty` into poocha unless the user accepts GPL-3.0 for the project. Ghostty code can be reused under MIT with attribution.
+They are reference material and not part of this repo. Do not edit them. You can read them for design ideas.
 
-Nothing in the repo settles the major choices yet: windowing/GPU stack, renderer, PTY handling, VT parser, sync vs. async, or crate layout. **Ask the user before committing to any of them.**
+- Do not copy code from `../kitty` into poocha unless the user accepts GPL-3.0 for the project.
+- You can reuse Ghostty code under MIT, with attribution.
 
 ## Commands (once `Cargo.toml` exists)
 
@@ -49,9 +89,9 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-The `.gitignore` covers `cargo mutants` output, so mutation testing may be added later. It isn't set up yet.
+The `.gitignore` covers `cargo mutants` output, so mutation testing may be added later. It is not set up yet.
 
 ## Other notes
 
-- There is also an untracked `AGENTS.md` describing the same empty state. Keep the two files consistent, or merge them, once the project takes shape.
-- Commit `Cargo.lock`, since this will be a binary crate.
+- `AGENTS.md` holds the same project information for other agents. Keep the two files consistent.
+- Commit `Cargo.lock`, because this will be a binary crate.
