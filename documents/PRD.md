@@ -41,6 +41,45 @@ also an advanced terminal for power users.
 | Settings | Text config file (Kitty style) **plus** a settings GUI |
 | Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The rest of the crate layout is defined at design time. |
 
+## Technical decisions
+
+These are owner decisions for the open technical questions. They are
+discussed in this order, because later items depend on earlier ones:
+
+1. Windowing crate (decided, see below)
+2. PTY handling
+3. VT parser
+4. Sync vs. async
+5. Font rasterizer and font discovery
+6. Config syntax
+7. Settings GUI approach
+8. Crate layout (the rest)
+
+### Windowing (decided 2026-11-23)
+
+- Base: `winit` 0.30 (stable). Move to 0.31 when it is stable.
+- poocha puts winit behind a thin window layer of its own. Then a later
+  fork of winit, or native code, does not change the rest of poocha.
+- Menus:
+  - macOS: a native menu bar. The crate for it (`muda` or direct
+    `objc2`) is defined at design time.
+  - All other menus: poocha draws them itself, on all platforms. There
+    is no GTK dependency.
+- Quick terminal (feature 11): `global-hotkey` gives the global hotkey
+  on Windows, macOS, and X11. The Wayland hotkey and the Wayland
+  layer-shell window are decided at the design of feature 11.
+- Screen reader (deferred): the plan is `accesskit_winit`. It is checked
+  when the feature gets a target.
+- Effect: on macOS, the winit event loop must run on the main thread.
+  This affects the sync vs. async decision.
+- Facts checked on 2026-11-23:
+  - `winit` 0.30.13 is the latest stable. 0.31.0-beta.4 is in beta.
+  - winit has no Wayland layer-shell support (issue #2582 is open).
+  - `global-hotkey` 0.10.0 supports Windows, macOS, and Linux X11 only.
+  - `muda` 0.21.2 needs GTK 3 or GTK 4 on Linux.
+  - Alacritty uses `winit` 0.30.9. Rio uses `rio-window`, a winit fork.
+  - `accesskit_winit` 0.34.2 exists.
+
 ## Approved features
 
 All approved features are in v1. There is no v2 plan (owner decision,
@@ -592,7 +631,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide the windowing crate, PTY handling, VT parser, font rasterizer and discovery, sync vs. async, config syntax. | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide PTY handling, VT parser, font rasterizer and discovery, sync vs. async, config syntax. The windowing crate is decided (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
@@ -643,3 +682,5 @@ CI builds and tests all three platforms in every milestone.
   (feature 14). poocha must design it with no reference code.
 - Autocomplete (feature 62): there is no verified method yet to get
   completions from bash and zsh. A spike decides this.
+- Windowing: winit 0.31 can change the API. The thin window layer limits
+  the effect on the rest of poocha.

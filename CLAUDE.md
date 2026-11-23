@@ -44,6 +44,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
 - **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal renders to an off-screen texture first.
 - **Text shaping:** `rustybuzz`.
+- **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native macOS menu bar. poocha draws all other menus (no GTK).
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** all approved features are in v1. There is no v2 plan. The PRD section "Build order" sets milestones M0–M7.
 - **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
@@ -51,16 +52,15 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 
 ## Open decisions
 
-The PRD does not decide these items. **Ask the user before you commit to any of them:**
+The PRD does not decide these items. **Ask the user before you commit to any of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-- Windowing crate (OS windows and input events)
-- PTY handling (Unix PTY and Windows ConPTY)
-- VT parser (write our own or use a crate)
-- Font rasterization and font discovery (`rustybuzz` only shapes text)
-- Sync vs. async
-- Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
-- Settings GUI approach (GPU-drawn or native) and platforms
-- Config file syntax
+1. PTY handling (Unix PTY and Windows ConPTY)
+2. VT parser (write our own or use a crate)
+3. Sync vs. async
+4. Font rasterization and font discovery (`rustybuzz` only shapes text)
+5. Config file syntax
+6. Settings GUI approach (GPU-drawn or native) and platforms
+7. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
 
 ## Current state
 
