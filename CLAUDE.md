@@ -43,7 +43,8 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Platforms:** Linux, macOS, Windows (Windows 10 version 1809 or newer).
 - **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
 - **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal renders to an off-screen texture first.
-- **Text shaping:** `rustybuzz`.
+- **Text shaping:** `harfrust` (it replaces `rustybuzz`, which is archived).
+- **Fonts:** `skrifa` plus a rasterizer on all platforms, so text looks the same on all OSes. `fontique` finds system and fallback fonts. All of this is behind a thin poocha font layer.
 - **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native macOS menu bar. poocha draws all other menus (no GTK).
 - **VT parser and terminal state:** poocha's own parser in Rust (a port of Ghostty's design, MIT, with attribution) and its own grid, scrollback, and modes in the core crate. Tests from M1: unit tests, fuzz tests, `vttest`.
 - **Threads (sync model):** no async runtime on the hot path. Each terminal has a reader thread (blocking reads) and a writer thread. Each window has a render thread. The main thread runs winit. The core crate has no I/O and no threads.
@@ -57,10 +58,9 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 
 The PRD does not decide these items. **Ask the user before you commit to any of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. Font rasterization and font discovery (`rustybuzz` only shapes text)
-2. Config file syntax
-3. Settings GUI approach (GPU-drawn or native) and platforms
-4. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
+1. Config file syntax
+2. Settings GUI approach (GPU-drawn or native) and platforms
+3. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
 
 ## Current state
 

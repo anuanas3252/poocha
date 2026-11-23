@@ -50,7 +50,7 @@ discussed in this order, because later items depend on earlier ones:
 2. PTY handling (decided, see below)
 3. VT parser (decided, see below)
 4. Sync vs. async (decided, see below)
-5. Font rasterizer and font discovery
+5. Font rasterizer and font discovery (decided, see below)
 6. Config syntax
 7. Settings GUI approach
 8. Crate layout (the rest)
@@ -168,6 +168,40 @@ discussed in this order, because later items depend on earlier ones:
   - Windows: anonymous pipes do not support overlapped I/O (comment in
     `../ghostty/src/pty.zig`). Blocking threads work with them.
 
+### Fonts: shaping, rasterizer, and discovery (decided 2026-11-23)
+
+- Text shaping: `harfrust`. It replaces `rustybuzz` (owner decision,
+  2026-11-23).
+  - Reason: `rustybuzz` is archived. Its README says: "This project is
+    not developed further, unmaintained, and archived. We recommend that
+    all users [switch] to HarfRust instead."
+  - `harfrust` comes from the HarfBuzz organization. It uses
+    `read-fonts`, the same parser as `skrifa`.
+- Rasterizer: pure Rust on all platforms. `skrifa` makes the glyph
+  outlines (with hinting), and a rasterizer makes the pixels.
+  - Result: text looks the same on all OSes. There is no C dependency.
+  - The rasterizer crate (`zeno` or poocha's own) is defined at design
+    time.
+  - If macOS users want the native look, poocha can add CoreText later
+    as an option.
+- Discovery and fallback: `fontique`. Its backends are CoreText,
+  DirectWrite, and fontconfig. If it misses a feature, poocha calls the
+  native API for that feature.
+- poocha puts shaping, rasterizing, and discovery behind a thin font
+  layer of its own.
+- Color emoji: the `skrifa` `color` and `bitmap` modules. Check the
+  format of the emoji font when the font is chosen (feature 23).
+- Facts checked on 2026-11-23:
+  - `rustybuzz` 0.20.1 (last release 2024-11-12) is archived.
+  - `harfrust` 0.16.1 (2026-11-19, MIT) "Matches HarfBuzz 15.2.0".
+  - `skrifa` 0.50.0 (MIT OR Apache-2.0) "ships as the font rendering
+    backend for Chrome on Android and Linux". It is "tested glyph by
+    glyph against FreeType".
+  - `fontique` 0.13.0 (Apache-2.0 OR MIT) is before 1.0.
+  - Ghostty uses CoreText on macOS, fontconfig + FreeType on Linux, and
+    FreeType with a font-folder scanner on Windows. Kitty uses CoreText
+    on macOS and fontconfig + FreeType on Linux.
+
 ## Approved features
 
 All approved features are in v1. There is no v2 plan (owner decision,
@@ -214,7 +248,9 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 **2. Font ligatures and text shaping**
 
-- Implementation: `rustybuzz` (pure-Rust HarfBuzz port). No C dependency.
+- Implementation: `harfrust` (pure-Rust HarfBuzz port). No C dependency.
+  It replaces `rustybuzz`, which is archived (see "Technical
+  decisions").
 
 **3. Styled underlines**
 
@@ -719,7 +755,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide font rasterizer and discovery, config syntax. The windowing crate, PTY handling, VT parser, and sync vs. async are decided (see "Technical decisions"). | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide config syntax. The windowing crate, PTY handling, VT parser, sync vs. async, and fonts are decided (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
@@ -777,3 +813,5 @@ CI builds and tests all three platforms in every milestone.
   only.
 - Ported Ghostty code: keep the MIT copyright notice and attribution in
   each ported file.
+- Fonts: `fontique` is before 1.0, so its API can change. The thin font
+  layer limits the effect on the rest of poocha.
