@@ -28,7 +28,7 @@ also an advanced terminal for power users.
   compatible. Existing programs such as `vim`, `htop`, and `ssh` must
   work.
 - The first approved new UI ideas are in "New ways to use the terminal"
-  (features 52–60). The main new idea is command blocks (features 56
+  (features 52–61). The main new idea is command blocks (features 56
   and 57). More ideas will be discussed during the project.
 
 ## Framing decisions
@@ -477,6 +477,39 @@ Features 56–60 need shell integration (feature 14). Owner decision,
 - When a command fails, poocha offers actions. Examples: copy the error,
   search the web for it.
 
+**61. AI assistant**
+
+- Actions:
+  - Plain language to a command. poocha types the command into the
+    prompt without Enter.
+  - Explain an error. This is an action of feature 60.
+  - Explain a command or its output.
+- Model: the user picks the provider. There are two kinds:
+  - A cloud provider, with the user's own API key.
+  - A local model on the user's computer.
+- poocha does not run its own AI service.
+- The supported providers and API formats are defined at design time.
+- Off by default. The first-run guide (feature 54) asks the user to turn
+  it on.
+- Safety:
+  - The AI only suggests. The user must press Enter to run a command.
+  - poocha shows the data before it sends it.
+  - By default, poocha sends only what the user selects, such as one
+    command block. It never sends the full scrollback by default.
+  - poocha keeps API keys in the OS key store: Keychain (macOS),
+    Credential Manager (Windows), Secret Service (Linux).
+- Controls:
+  - A setting turns the AI off.
+  - An admin can turn the AI off fully. The method is defined at design
+    time.
+  - A build option removes the AI code, for example for Linux
+    distributions.
+- Entry points: the command palette (feature 20), the error actions
+  (feature 60), and one shortcut.
+- Performance: AI work does not block input or rendering.
+- Reference: neither reference project has built-in AI. Kitty's docs
+  list a third-party kitten, `gattino` (`../kitty/docs/kittens/custom.rst`).
+
 ## Deferred features
 
 No deferred feature has a target version. "Not set" means we may add the
@@ -495,7 +528,7 @@ feature later.
 | Other features in `target-system.md` section 4 | Not set | All items in section 4 that this PRD does not list. |
 | Autocomplete popup | Not set | An IDE-style list of commands, flags, and files while the user types. poocha must understand each shell. Separate decision. |
 | Command help | Not set | A short description when the user hovers over a command name. Needs a data source, such as man pages or a database. The licenses are not known. Separate decision. |
-| AI assistant | Not set | Plain language to a command, and error explanations. Needs decisions about provider, cost, privacy, and offline use. Discuss this one first of the four "new ways" items in this table. |
+| AI chat panel | Not set | A chat panel next to the terminal. It extends the AI assistant (feature 61). |
 | Own input editor | Not set | poocha replaces the shell's line editor with a text-box editor. Risk: it can break shell features such as custom keybindings or vi mode. Separate decision. |
 
 ## Rejected features
@@ -507,6 +540,7 @@ feature later.
 | Watchers | Scripts that run on window events (Kitty). This is a form of plugin system, which is out of scope. |
 | Kitty's separate tools | `icat`, `choose-files`, `panel`, `desktop-ui`, `remote_file`, hyperlinked grep, `edit-in-kitty`, `clone-in-kitty`, notify and clipboard CLIs. They are separate programs, not terminal features. |
 | Window logo | An image drawn over each window (Kitty). Low value for users. |
+| AI agent mode | The AI runs commands by itself. Prompt injection makes this dangerous: text in a file or web page can tell the model to do bad things. Rejected for now. |
 
 ## Build order
 
@@ -524,7 +558,7 @@ CI builds and tests all three platforms in every milestone.
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
 | M4 | Power users | 10, 20, 30, 31, 33, 40, 41, 42, 43, 45, 48, 49, 55, 59, 60 | Power users can customize poocha. |
 | M5 | Graphics | 17, 34, 35, 44 | Images and custom shaders. |
-| M6 | Settings GUI and sessions | Settings GUI, 11, 12, 47, 50, 54 | Beginners need no file editing. |
+| M6 | Settings GUI and sessions | Settings GUI, 11, 12, 47, 50, 54, 61 | Beginners need no file editing. |
 | M7 | Remote and platform | 36, 37, 38, 39, 51 | SSH, scripting, and OS integration. |
 
 **Rules for this order**
@@ -546,13 +580,15 @@ CI builds and tests all three platforms in every milestone.
     (55).
   - The settings GUI and the font chooser (50) come before the
     first-run guide (54).
+  - The first-run guide (54) and error actions (60) come before the AI
+    assistant (61).
 - The quick terminal (11) comes late, because it needs global hotkey
   code for each platform.
 
 ## Notes and risks
 
 - Scope: v1 scope grew during discussion. On 2026-11-23 the owner moved
-  all v2 items into v1, so there is no v2 plan. v1 now has 60 features.
+  all v2 items into v1, so there is no v2 plan. v1 now has 61 features.
   Expect a long first release. The "Minimal" goal applies to the UI look
   only, not to the scope.
 - Images: Sixel and the Kitty graphics protocol are both in v1.

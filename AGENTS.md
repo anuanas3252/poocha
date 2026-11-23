@@ -35,8 +35,11 @@ the key points:
 - **Design principle:** poocha can change old terminal *UI* conventions. It
   must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so
   existing programs work.
-- **New ways to use the terminal:** PRD features 52–60. The main new
+- **New ways to use the terminal:** PRD features 52–61. The main new
   idea is command blocks (features 56 and 57).
+- **AI assistant (feature 61):** off by default. It only suggests, and
+  the user runs the command. The user picks a cloud provider (own API
+  key) or a local model. poocha runs no AI service.
 - **Shell integration:** bash, zsh, fish, and PowerShell.
 - **Language:** Rust.
 - **Platforms:** Linux, macOS, Windows.
