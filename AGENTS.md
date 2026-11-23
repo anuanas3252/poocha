@@ -64,6 +64,10 @@ the key points:
   terminal has a reader thread (blocking reads) and a writer thread.
   Each window has a render thread. The main thread runs winit. The core
   crate has no I/O and no threads.
+- **Crates:** a Cargo workspace with one crate for each thin layer:
+  `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`,
+  `poocha-render`, `poocha-config`, `poocha-ui`, and the binary
+  `poocha`. The PRD section "Crate layout" has the dependency rules.
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`.
   Windows: ConPTY, a bundled one first (after a license check), then
   the system one.
@@ -81,7 +85,8 @@ the key points:
 ## Current state
 
 There is no code yet. The committed files are `README.md`, `.gitignore`,
-`AGENTS.md`, and `CLAUDE.md`. There is no `Cargo.toml` and no `src/`.
+`AGENTS.md`, `CLAUDE.md`, and `documents/`. There is no `Cargo.toml` and
+no `crates/`.
 
 The Rust toolchain is **not installed** on this machine. Install it via
 rustup before you run a Cargo command.
@@ -136,10 +141,10 @@ Never commit credentials.
 
 ## Notes for agents
 
-The PRD does not decide these items. **Ask the user before you commit to any
-of them.** Discuss them in this order (PRD section "Technical decisions"):
+All M0 technical decisions are made. See the PRD section "Technical
+decisions".
 
-1. Crate layout (decided: the terminal core is a separate crate with no UI
-   code; the rest is open)
+Many PRD items say "defined at design time". These are still open. **Ask
+the user before you choose one of them.**
 
 Keep this file consistent with `CLAUDE.md`.

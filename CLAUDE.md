@@ -48,6 +48,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native macOS menu bar. poocha draws all other menus (no GTK).
 - **VT parser and terminal state:** poocha's own parser in Rust (a port of Ghostty's design, MIT, with attribution) and its own grid, scrollback, and modes in the core crate. Tests from M1: unit tests, fuzz tests, `vttest`.
 - **Threads (sync model):** no async runtime on the hot path. Each terminal has a reader thread (blocking reads) and a writer thread. Each window has a render thread. The main thread runs winit. The core crate has no I/O and no threads.
+- **Crates:** a Cargo workspace with one crate for each thin layer: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, `poocha-render`, `poocha-config`, `poocha-ui`, and the binary `poocha`. The PRD section "Crate layout" has the dependency rules.
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY, a bundled one first (after a license check), then the system one.
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** all approved features are in v1. There is no v2 plan. The PRD section "Build order" sets milestones M0–M7.
@@ -56,13 +57,13 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 
 ## Open decisions
 
-The PRD does not decide these items. **Ask the user before you commit to any of them.** Discuss them in this order (PRD section "Technical decisions"):
+All M0 technical decisions are made. See the PRD section "Technical decisions".
 
-1. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
+Many PRD items say "defined at design time". These are still open. **Ask the user before you choose one of them.**
 
 ## Current state
 
-There is no code yet. The committed files are `README.md`, `.gitignore`, `AGENTS.md`, and `CLAUDE.md`. There is no `Cargo.toml` and no `src/`.
+There is no code yet. The committed files are `README.md`, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, and `documents/`. There is no `Cargo.toml` and no `crates/`.
 
 The Rust toolchain is **not installed** on this machine (no `cargo`/`rustc` on PATH, no `~/.rustup`). Install it via rustup before you run a Cargo command.
 

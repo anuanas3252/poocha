@@ -39,7 +39,7 @@ also an advanced terminal for power users.
 | Platforms | Linux, macOS, Windows (Windows 10 version 1809 or newer) |
 | UI approach | Custom GPU UI (draw everything ourselves, like Kitty). The non-terminal UI uses `egui` on poocha's wgpu (see "Technical decisions"). |
 | Settings | Plain text config file **plus** a settings GUI. The syntax is in "Technical decisions". |
-| Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The rest of the crate layout is defined at design time. |
+| Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The full crate layout is in "Technical decisions". |
 
 ## Technical decisions
 
@@ -53,7 +53,7 @@ discussed in this order, because later items depend on earlier ones:
 5. Font rasterizer and font discovery (decided, see below)
 6. Config syntax (decided, see below)
 7. Settings GUI approach (decided, see below)
-8. Crate layout (the rest)
+8. Crate layout (decided, see below)
 
 ### Windowing (decided 2026-11-23)
 
@@ -261,6 +261,47 @@ discussed in this order, because later items depend on earlier ones:
     own licenses.
   - `wry` (webview) supports "Linux (X11 Only)" with a window handle.
     For Wayland, it recommends a GTK build.
+
+### Crate layout (decided 2026-11-23)
+
+- Approach: one crate for each thin layer. Then Cargo enforces each
+  boundary, builds can run in parallel, and each layer can be tested
+  alone.
+- Layout:
+
+  ```
+  poocha/                    Cargo workspace
+    crates/
+      poocha-core/           parser, grid, scrollback, modes (no UI, no I/O, no threads)
+      poocha-pty/            thin PTY layer (Unix, ConPTY)
+      poocha-font/           thin font layer (harfrust, skrifa, rasterizer, fontique)
+      poocha-window/         thin window layer (winit, macOS menu bar, global hotkey)
+      poocha-render/         wgpu renderer for the terminal (atlas, grid, block decorations)
+      poocha-config/         config parser and line-preserving writer
+      poocha-ui/             egui UI (tabs, menus, palette, dialogs, settings)
+      poocha/                the binary: windows, threads, PTY-to-core I/O, actions
+    shell-integration/       scripts for bash, zsh, fish, PowerShell (data, not a crate)
+    terminfo/                the poocha terminfo source
+  ```
+
+- Dependency rules:
+  - `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, and
+    `poocha-config` do not use other poocha crates.
+  - `poocha-render` uses `poocha-core` and `poocha-font`.
+  - `poocha-ui` uses `poocha-config`.
+  - Only the binary `poocha` uses all crates.
+  - No crate uses the binary crate.
+- Feature crates: some features get their own crate when their
+  milestone starts. Examples: `poocha-ai` (feature 61) and
+  `poocha-remote` (feature 38).
+- `poocha-ai` is behind a Cargo feature. This is the build option that
+  removes the AI code (feature 61).
+- Facts checked on 2026-11-23:
+  - Alacritty has 4 workspace crates, for example `alacritty_terminal`
+    and `alacritty_config`.
+  - Rio has 15, for example `rio-vt`, `rio-window`, `rio-fonts`, and
+    `teletypewriter` (PTY).
+  - WezTerm lists 16 workspace members.
 
 ## Approved features
 
@@ -728,7 +769,7 @@ decision, 2026-11-23.
   - An admin can turn the AI off fully. The method is defined at design
     time.
   - A build option removes the AI code, for example for Linux
-    distributions.
+    distributions. This is a Cargo feature (see "Crate layout").
 - Entry points: the command palette (feature 20), the error actions
   (feature 60), and one shortcut.
 - Performance: AI work does not block input or rendering.
