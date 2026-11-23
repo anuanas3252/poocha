@@ -42,13 +42,17 @@ the key points:
   key) or a local model. poocha runs no AI service.
 - **Shell integration:** bash, zsh, fish, and PowerShell.
 - **Language:** Rust.
-- **Platforms:** Linux, macOS, Windows.
+- **Platforms:** Linux, macOS, Windows (Windows 10 version 1809 or
+  newer).
 - **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
 - **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal
   renders to an off-screen texture first.
 - **Text shaping:** `rustybuzz`.
 - **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native
   macOS menu bar. poocha draws all other menus (no GTK).
+- **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`.
+  Windows: ConPTY, a bundled one first (after a license check), then
+  the system one.
 - **Process model:** one process can own many OS windows. Each new launch
   starts a new process. Window creation goes through one internal
   function.
@@ -117,13 +121,12 @@ Never commit credentials.
 The PRD does not decide these items. **Ask the user before you commit to any
 of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. PTY handling (Unix PTY and Windows ConPTY)
-2. VT parser (write our own or use a crate)
-3. Sync vs. async
-4. Font rasterization and font discovery (`rustybuzz` only shapes text)
-5. Config file syntax
-6. Settings GUI approach (GPU-drawn or native) and platforms
-7. Crate layout (decided: the terminal core is a separate crate with no UI
+1. VT parser (write our own or use a crate)
+2. Sync vs. async
+3. Font rasterization and font discovery (`rustybuzz` only shapes text)
+4. Config file syntax
+5. Settings GUI approach (GPU-drawn or native) and platforms
+6. Crate layout (decided: the terminal core is a separate crate with no UI
    code; the rest is open)
 
 Keep this file consistent with `CLAUDE.md`.

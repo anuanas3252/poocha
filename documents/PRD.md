@@ -36,7 +36,7 @@ also an advanced terminal for power users.
 | Decision | Choice |
 | --- | --- |
 | Language | Rust |
-| Platforms | Linux, macOS, Windows |
+| Platforms | Linux, macOS, Windows (Windows 10 version 1809 or newer) |
 | UI approach | Custom GPU UI (draw everything ourselves, like Kitty) |
 | Settings | Text config file (Kitty style) **plus** a settings GUI |
 | Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The rest of the crate layout is defined at design time. |
@@ -47,7 +47,7 @@ These are owner decisions for the open technical questions. They are
 discussed in this order, because later items depend on earlier ones:
 
 1. Windowing crate (decided, see below)
-2. PTY handling
+2. PTY handling (decided, see below)
 3. VT parser
 4. Sync vs. async
 5. Font rasterizer and font discovery
@@ -79,6 +79,34 @@ discussed in this order, because later items depend on earlier ones:
   - `muda` 0.21.2 needs GTK 3 or GTK 4 on Linux.
   - Alacritty uses `winit` 0.30.9. Rio uses `rio-window`, a winit fork.
   - `accesskit_winit` 0.34.2 exists.
+
+### PTY handling (decided 2026-11-23)
+
+- Approach: poocha has its own thin PTY layer. Other crates do not own
+  the PTY.
+- Unix: `rustix` or `nix` for the system calls. The choice is made at
+  design time, after a check of macOS support.
+- Windows: the `windows` crate (`CreatePseudoConsole`, ConPTY).
+  - poocha prefers a bundled ConPTY (`conpty.dll` and `OpenConsole.exe`)
+    and falls back to the system ConPTY. This is the WezTerm method.
+  - poocha bundles ConPTY only if its license allows it. Check the
+    license first.
+- Minimum Windows version: Windows 10 October 2018 (version 1809) or
+  newer. The system ConPTY needs this version.
+- Current directory and running processes (features 26, 27): OSC 7 from
+  shell integration is the main source. On Unix, poocha can also read
+  the foreground process from the PTY. The Windows method is not checked
+  yet.
+- How poocha reads the PTY: decided by "Sync vs. async".
+- Code reuse: Ghostty `src/pty.zig` (MIT, Unix and ConPTY) and WezTerm
+  `portable-pty` (MIT) can be reused with attribution.
+- Facts checked on 2026-11-23:
+  - `portable-pty` 0.9.0: last crate release 2025-02-11.
+  - `alacritty_terminal` 0.26.0 has a `tty` module, but it brings a full
+    terminal core.
+  - WezTerm loads a bundled `conpty.dll` first, then `kernel32.dll`.
+  - Microsoft publishes `Microsoft.Windows.Console.ConPTY` on NuGet. The
+    latest version is 1.26.261109003-preview. Its license is not checked.
 
 ## Approved features
 
@@ -631,7 +659,7 @@ CI builds and tests all three platforms in every milestone.
 
 | # | Milestone | Features | Result |
 | --- | --- | --- | --- |
-| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide PTY handling, VT parser, font rasterizer and discovery, sync vs. async, config syntax. The windowing crate is decided (see "Technical decisions"). | We can build and test on all three platforms. |
+| M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide VT parser, font rasterizer and discovery, sync vs. async, config syntax. The windowing crate and PTY handling are decided (see "Technical decisions"). | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
 | M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
@@ -684,3 +712,6 @@ CI builds and tests all three platforms in every milestone.
   completions from bash and zsh. A spike decides this.
 - Windowing: winit 0.31 can change the API. The thin window layer limits
   the effect on the rest of poocha.
+- ConPTY: check the license of the bundled ConPTY before poocha ships
+  it. Without a license that allows it, poocha uses the system ConPTY
+  only.
