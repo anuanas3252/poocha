@@ -27,8 +27,9 @@ also an advanced terminal for power users.
 - poocha keeps *protocol* conventions (VT/ANSI escape sequences)
   compatible. Existing programs such as `vim`, `htop`, and `ssh` must
   work.
-- Specific new UI ideas are not defined yet. They will be discussed
-  during the project.
+- The first approved new UI ideas are in "New ways to use the terminal"
+  (features 52–60). The main new idea is command blocks (features 56
+  and 57). More ideas will be discussed during the project.
 
 ## Framing decisions
 
@@ -157,8 +158,13 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 **14. Shell integration**
 
-- For bash, zsh, fish: prompt marks, current-directory tracking,
-  jump between prompts.
+- For bash, zsh, fish, and PowerShell: prompt marks, current-directory
+  tracking, jump between prompts.
+- Reason for PowerShell: Windows has equal priority. PowerShell is a
+  shell built into Windows. Features 56–60 need shell integration.
+- Neither reference project has PowerShell integration, so there is no
+  reference code for it.
+- The supported PowerShell versions are defined at design time.
 
 **15. Desktop notifications**
 
@@ -308,7 +314,7 @@ All approved features are in v1. There is no v2 plan (owner decision,
 **33. CLI tools**
 
 - List fonts, list themes, show config, validate config.
-- Shell completions for bash, zsh, and fish.
+- Shell completions for bash, zsh, fish, and PowerShell.
 
 ### Advanced features
 
@@ -410,6 +416,65 @@ These features were planned for v2. The owner moved them into v1 on
 - File manager "Open in poocha" entries (Linux).
 - macOS Services and dock drop.
 
+### New ways to use the terminal
+
+These features change UI conventions. They do not change protocols.
+Features 56–60 need shell integration (feature 14). Owner decision,
+2026-11-23.
+
+**52. Modern copy and paste**
+
+- Ctrl+C copies when text is selected. With no selection, Ctrl+C goes
+  to the program as usual (interrupt).
+- Ctrl+V pastes.
+- Open: is this the default, or only an option? Not decided.
+- Open: Ctrl+V also has a job in shells (insert the next key literally)
+  and in vim (block select). The design must give another way to send
+  Ctrl+V to the program.
+
+**53. Visible menus**
+
+- A menu bar or a toolbar shows the main actions.
+- Power users can hide it.
+
+**54. First-run guide**
+
+- poocha shows a short welcome screen on the first start.
+- The user picks a theme and a font, and learns a few keys.
+
+**55. Shortcut overlay**
+
+- The user holds one key to see all shortcuts on the screen.
+- The key is defined at design time.
+
+**56. Command blocks (main new idea)**
+
+- Each command and its output make one block.
+- The user can select, copy, collapse, or re-run a block.
+- Reference: Kitty `show_last_command_output` and
+  `mouse_show_command_output` (`../kitty/kitty/options/definition.py`).
+
+**57. Block status**
+
+- Each block shows its exit status, run time, and start time.
+- A failed command gets a red mark.
+
+**58. Click to move cursor**
+
+- The user clicks in the prompt to move the text cursor.
+- Reference: Ghostty `cursor-click-to-move`
+  (`../ghostty/src/config/Config.zig`), Kitty
+  `mouse_handle_click ... prompt` (`../kitty/kitty/options/definition.py`).
+
+**59. Sticky command header**
+
+- When the output is long, the command stays at the top of the view.
+
+**60. Error actions**
+
+- When a command fails, poocha offers actions. Examples: copy the error,
+  search the web for it.
+
 ## Deferred features
 
 No deferred feature has a target version. "Not set" means we may add the
@@ -426,6 +491,10 @@ feature later.
 | GUI translations | Not set | Feature 29 makes the UI ready for translations. |
 | Protocols that only one reference project supports | Not set | Decided during VT parser design. See `target-system.md` section 4.1. |
 | Other features in `target-system.md` section 4 | Not set | All items in section 4 that this PRD does not list. |
+| Autocomplete popup | Not set | An IDE-style list of commands, flags, and files while the user types. poocha must understand each shell. Separate decision. |
+| Command help | Not set | A short description when the user hovers over a command name. Needs a data source, such as man pages or a database. The licenses are not known. Separate decision. |
+| AI assistant | Not set | Plain language to a command, and error explanations. Needs decisions about provider, cost, privacy, and offline use. Discuss this one first of the four "new ways" items in this table. |
+| Own input editor | Not set | poocha replaces the shell's line editor with a text-box editor. Risk: it can break shell features such as custom keybindings or vi mode. Separate decision. |
 
 ## Rejected features
 
@@ -450,10 +519,10 @@ CI builds and tests all three platforms in every milestone.
 | M0 | Setup and open decisions | Rust toolchain, Cargo workspace, CI for all three platforms. Decide the windowing crate, PTY handling, VT parser, font rasterizer and discovery, sync vs. async, config syntax. | We can build and test on all three platforms. |
 | M1 | Terminal core (no UI) | VT parser, grid, scrollback, modes, 4 (true color, OSC 8), 6, 18, 22, terminfo entry | Tests run on program output with no window. |
 | M2 | First window | 1, 2, 3, 4 (mouse), 13, 21, 23, 24, basic config, 28 | One usable terminal window. |
-| M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46 | A beginner can use poocha every day. |
-| M4 | Power users | 10, 20, 30, 31, 33, 40, 41, 42, 43, 45, 48, 49 | Power users can customize poocha. |
+| M3 | Daily use | 5, 7, 8, 9, 14, 15, 16, 19, 25, 26, 27, 32, 46, 52, 53, 56, 57, 58 | A beginner can use poocha every day. |
+| M4 | Power users | 10, 20, 30, 31, 33, 40, 41, 42, 43, 45, 48, 49, 55, 59, 60 | Power users can customize poocha. |
 | M5 | Graphics | 17, 34, 35, 44 | Images and custom shaders. |
-| M6 | Settings GUI and sessions | Settings GUI, 11, 12, 47, 50 | Beginners need no file editing. |
+| M6 | Settings GUI and sessions | Settings GUI, 11, 12, 47, 50, 54 | Beginners need no file editing. |
 | M7 | Remote and platform | 36, 37, 38, 39, 51 | SSH, scripting, and OS integration. |
 
 **Rules for this order**
@@ -465,17 +534,23 @@ CI builds and tests all three platforms in every milestone.
   cheap to plan early and expensive to add later.
 - Dependencies:
   - Shell integration (14) comes before the command-finished
-    notification (46).
+    notification (46) and features 56–60.
   - The SSH helper (36) comes before file transfer (37).
   - The remote control API (38) comes before AppleScript (39).
   - The settings GUI comes before the font chooser (50).
+  - Command blocks (56) come before the sticky command header (59)
+    and error actions (60).
+  - Keyboard customization (30) comes before the shortcut overlay
+    (55).
+  - The settings GUI and the font chooser (50) come before the
+    first-run guide (54).
 - The quick terminal (11) comes late, because it needs global hotkey
   code for each platform.
 
 ## Notes and risks
 
 - Scope: v1 scope grew during discussion. On 2026-11-23 the owner moved
-  all v2 items into v1, so there is no v2 plan. v1 now has 51 features.
+  all v2 items into v1, so there is no v2 plan. v1 now has 60 features.
   Expect a long first release. The "Minimal" goal applies to the UI look
   only, not to the scope.
 - Images: Sixel and the Kitty graphics protocol are both in v1.
@@ -486,3 +561,5 @@ CI builds and tests all three platforms in every milestone.
   machines (or CI runners) from M0.
 - Fonts: verify the licenses of all embedded fonts before the fonts are
   chosen (feature 23).
+- PowerShell: neither reference project has PowerShell integration
+  (feature 14). poocha must design it with no reference code.

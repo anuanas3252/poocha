@@ -35,6 +35,9 @@ the key points:
 - **Design principle:** poocha can change old terminal *UI* conventions. It
   must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so
   existing programs work.
+- **New ways to use the terminal:** PRD features 52–60. The main new
+  idea is command blocks (features 56 and 57).
+- **Shell integration:** bash, zsh, fish, and PowerShell.
 - **Language:** Rust.
 - **Platforms:** Linux, macOS, Windows.
 - **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
