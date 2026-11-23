@@ -1,32 +1,95 @@
 # PRD — poocha
 
 Product Requirements Document for `poocha`, a terminal emulator.
-Only finalized decisions are recorded here. Every feature was discussed
-and approved by the project owner.
+
+This document records only decisions that the project owner approved.
+Each feature was discussed with the owner and approved by the owner.
 
 Reference projects analyzed: Ghostty and Kitty
 (see `documents/target-system.md`).
+
+## Words used in this document
+
+This section explains the technical words in this document.
+Each explanation has an example.
+
+- **Terminal emulator:** a program that shows a text window and runs a
+  shell. poocha is a terminal emulator.
+- **Shell:** the program that runs your commands. Examples: bash, zsh,
+  fish, PowerShell.
+- **PTY (pseudo terminal):** the connection between the terminal and the
+  shell. Example: you type `ls`. The keys go through the PTY to the
+  shell. The answer comes back through the PTY.
+- **Escape sequences (VT/ANSI):** control codes that a program sends to
+  the terminal. They change colors, move the cursor, and do more.
+  Example: the code `ESC [ 31 m` makes the text red. CSI and OSC are two
+  types of escape sequences.
+- **CSI, OSC, DCS, APC:** names for types of escape sequences. Each type
+  has its own job. Example: OSC 8 makes a clickable link.
+- **Scrollback:** the lines that moved out of the screen. You can scroll
+  up to see them again.
+- **Glyph:** the picture of one character on the screen. Example: the
+  letter `a` has a different glyph in each font.
+- **Font shaping:** the step that turns characters into glyphs in the
+  correct form and order. Example: in Arabic, the same letter has a
+  different form at the start and at the end of a word.
+- **Ligature:** two or more characters drawn as one symbol. Example:
+  `!=` drawn as `≠`.
+- **Font rasterizer:** the code that turns a glyph outline into pixels
+  on the screen.
+- **Font discovery:** the code that finds the fonts installed on the
+  computer.
+- **Font fallback:** the search for another font when a glyph is
+  missing. Example: your font has no glyph for an emoji. poocha finds a
+  font that has it.
+- **GPU:** the graphics chip in the computer. poocha uses the GPU to
+  draw text fast.
+- **Texture atlas:** one large image on the GPU that holds many glyphs.
+  Example: poocha puts the glyphs for `a`, `b`, and `c` in one atlas.
+  Then the GPU can draw text with few calls.
+- **Crate:** a Rust code package. poocha is a set of small crates.
+- **Thread:** a part of a program that runs at the same time as other
+  parts. Example: one thread reads the PTY. One thread draws the screen.
+- **Blocking I/O:** a way to wait for data. The thread stops and waits
+  until the data comes. Example: the reader thread waits until the shell
+  sends bytes.
+- **Async runtime:** a library that runs many tasks on few threads.
+  poocha does not use one on the hot path.
+- **Hot path:** the code that runs all the time: read the PTY, parse the
+  output, draw the screen.
+- **terminfo:** a small database entry that describes a terminal.
+  Programs use it to know which escape sequences the terminal supports.
+- **IME (input method editor):** a tool to type complex scripts.
+  Example: you type Latin letters, and the IME gives Chinese characters.
+- **ConPTY:** the Windows part that does the job of a PTY.
+- **Sixel and Kitty graphics protocol:** two ways to show images inside
+  the terminal.
+- **Power user:** a user who knows the terminal well and uses advanced
+  features.
 
 ## Mission and vision
 
 **Mission:** poocha is easy to use for normal and beginner users. It is
 also an advanced terminal for power users.
 
-- **Minimal:** a clean, simple UI look. This does not limit the feature
-  scope.
+- **Minimal:** a clean and simple UI look. This does not limit the
+  feature scope.
 - **Optimal:** optimal performance.
-- **Multi-OS:** Linux, macOS, Windows.
+- **Multi-OS:** poocha runs on Linux, macOS, and Windows.
 
 **Vision:** poocha will attract more people to use the terminal.
 
 **Design principle — new conventions:**
 
 - poocha can drop old terminal *UI* conventions and try new ways to use
-  the terminal. Examples: keybindings, copy and paste, menus, how users
+  the terminal. Examples: key bindings, copy and paste, menus, how users
   find features.
 - poocha keeps *protocol* conventions (VT/ANSI escape sequences)
   compatible. Existing programs such as `vim`, `htop`, and `ssh` must
   work.
+- Example of the difference: poocha can change the key for copy (a UI
+  convention). But poocha must understand the escape sequence for red
+  text (a protocol convention).
 - The first approved new UI ideas are in "New ways to use the terminal"
   (features 52–64). The main new idea is command blocks (features 56
   and 57). More ideas will be discussed during the project.
@@ -37,14 +100,15 @@ also an advanced terminal for power users.
 | --- | --- |
 | Language | Rust |
 | Platforms | Linux, macOS, Windows (Windows 10 version 1809 or newer) |
-| UI approach | Custom GPU UI (draw everything ourselves, like Kitty). The non-terminal UI uses `egui` on poocha's wgpu (see "Technical decisions"). |
+| UI approach | Custom GPU UI (poocha draws everything itself, like Kitty). The non-terminal UI uses `egui` on poocha's wgpu (see "Technical decisions"). |
 | Settings | Plain text config file **plus** a settings GUI. The syntax is in "Technical decisions". |
-| Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The full crate layout is in "Technical decisions". |
+| Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier. It also keeps an embeddable library possible later. The full crate layout is in "Technical decisions". |
 
 ## Technical decisions
 
-These are owner decisions for the open technical questions. They are
-discussed in this order, because later items depend on earlier ones:
+These are the owner decisions for the open technical questions. They
+are discussed in this order, because later items depend on earlier
+ones:
 
 1. Windowing crate (decided, see below)
 2. PTY handling (decided, see below)
@@ -55,19 +119,28 @@ discussed in this order, because later items depend on earlier ones:
 7. Settings GUI approach (decided, see below)
 8. Crate layout (decided, see below)
 
+Each section starts with a short explanation in simple words. Then it
+gives the decision.
+
 ### Windowing (decided 2026-11-23)
 
-- Base: `winit` 0.30 (stable). Move to 0.31 when it is stable.
-- poocha puts winit behind a thin window layer of its own. Then a later
-  fork of winit, or native code, does not change the rest of poocha.
+The windowing crate opens OS windows. It also reads keyboard and mouse
+events.
+
+- Base: `winit` 0.30 (stable). poocha moves to 0.31 when it is stable.
+- Thin layer: poocha puts winit behind a thin window layer of its own.
+  Example: if poocha later replaces winit with a fork or with native
+  code, only the thin layer changes. The rest of poocha does not change.
 - Menus:
   - macOS: a native menu bar. The crate for it (`muda` or direct
     `objc2`) is defined at design time.
   - All other menus: poocha draws them itself (with `egui`), on all
     platforms. There is no GTK dependency.
 - Quick terminal (feature 11): `global-hotkey` gives the global hotkey
-  on Windows, macOS, and X11. The Wayland hotkey and the Wayland
-  layer-shell window are decided at the design of feature 11.
+  on Windows, macOS, and X11. A global hotkey works when poocha is not
+  focused. Example: press a key in any program, and the poocha drop-down
+  terminal opens. The Wayland hotkey and the Wayland layer-shell window
+  are decided at the design of feature 11.
 - Screen reader (deferred): the plan is `accesskit_winit`. It is checked
   when the feature gets a target.
 - Effect: on macOS, the winit event loop must run on the main thread.
@@ -82,21 +155,26 @@ discussed in this order, because later items depend on earlier ones:
 
 ### PTY handling (decided 2026-11-23)
 
+The PTY connects poocha to the shell. On Linux and macOS, the OS gives
+the PTY. On Windows, ConPTY does this job.
+
 - Approach: poocha has its own thin PTY layer. Other crates do not own
   the PTY.
 - Unix: `rustix` or `nix` for the system calls. The choice is made at
   design time, after a check of macOS support.
 - Windows: the `windows` crate (`CreatePseudoConsole`, ConPTY).
   - poocha prefers a bundled ConPTY (`conpty.dll` and `OpenConsole.exe`)
-    and falls back to the system ConPTY. This is the WezTerm method.
+    and falls back to the system ConPTY. "Bundled" means: the files ship
+    inside the poocha installer. This is the WezTerm method.
   - poocha bundles ConPTY only if its license allows it. Check the
     license first.
 - Minimum Windows version: Windows 10 October 2018 (version 1809) or
   newer. The system ConPTY needs this version.
 - Current directory and running processes (features 26, 27): OSC 7 from
-  shell integration is the main source. On Unix, poocha can also read
-  the foreground process from the PTY. The Windows method is not checked
-  yet.
+  shell integration is the main source. Example: the shell sends an
+  escape sequence that tells poocha the current directory. On Unix,
+  poocha can also read the foreground process from the PTY. The Windows
+  method is not checked yet.
 - How poocha reads the PTY: blocking reads on a reader thread (see
   "Sync vs. async").
 - Code reuse: Ghostty `src/pty.zig` (MIT, Unix and ConPTY) and WezTerm
@@ -113,21 +191,31 @@ discussed in this order, because later items depend on earlier ones:
 
 ### VT parser and terminal state (decided 2026-11-23)
 
+The parser reads the bytes that come from the shell. It finds escape
+sequences and plain text. Example: the shell sends the bytes
+`ESC [ 2 J`. The parser reads them, and the terminal clears the screen.
+The terminal state is the grid of text cells, the scrollback, and the
+modes.
+
 - Parser: poocha's own parser in Rust, in the terminal core crate.
   - It ports Ghostty's parser and SIMD design (MIT), with attribution.
     Sources: `../ghostty/src/terminal/Parser.zig`,
     `../ghostty/src/simd/vt.zig`.
   - Reason: the parser is small (Ghostty's `Parser.zig` has 1128
     lines). poocha needs APC (Kitty graphics), DCS (Sixel, XTGETTCAP,
-    DECRQSS), and a fast path for plain text.
+    DECRQSS), and a fast path for plain text. Example of the fast path:
+    most bytes are plain text. The parser handles them in large blocks,
+    not byte by byte.
 - Terminal state: poocha's own grid, scrollback, and modes, in the core
   crate. poocha does not use `alacritty_terminal` or `libghostty-vt`.
   - Reason: neither has Sixel. Neither is a Rust core that poocha
     controls.
 - Tests from M1:
   - Unit tests for each sequence.
-  - Fuzz tests for the parser.
-  - `vttest` for conformance.
+  - Fuzz tests for the parser. A fuzz test sends random bytes to the
+    parser to find crashes.
+  - `vttest` for conformance. `vttest` is a standard test program for
+    terminals.
 - Facts checked on 2026-11-23:
   - `vte` 0.15.0 drops APC strings (its `SosPmApcString` state ignores
     the data).
@@ -139,6 +227,11 @@ discussed in this order, because later items depend on earlier ones:
 
 ### Sync vs. async (decided 2026-11-23)
 
+This decision is about how poocha waits for data. poocha uses the sync
+model: threads stop and wait for data (blocking I/O). Example: the
+reader thread waits until the shell sends bytes. poocha does not use an
+async runtime on the hot path.
+
 - Model: sync, with threads and blocking I/O (the Ghostty model). There
   is no async runtime on the hot path (PTY, parser, renderer).
 - Core crate: no I/O and no threads. It takes bytes and changes the
@@ -149,8 +242,9 @@ discussed in this order, because later items depend on earlier ones:
   - Each window: one render thread (feature 1).
   - Main thread: the winit event loop, because macOS requires it. Other
     threads wake it through the winit event-loop proxy.
-- Messages between threads: channels. The crate is defined at design
-  time.
+- Messages between threads: channels. Example: the reader thread sends
+  new bytes through a channel to the core. The crate is defined at
+  design time.
 - Network features (51, 61, and possibly 38): each feature picks its
   library at its own design. If a feature uses an async runtime, that
   runtime runs on its own background thread.
@@ -169,6 +263,9 @@ discussed in this order, because later items depend on earlier ones:
     `../ghostty/src/pty.zig`). Blocking threads work with them.
 
 ### Fonts: shaping, rasterizer, and discovery (decided 2026-11-23)
+
+Font work has three jobs: find fonts (discovery), turn text into glyphs
+(shaping), and turn glyphs into pixels (rasterizing).
 
 - Text shaping: `harfrust`. It replaces `rustybuzz` (owner decision,
   2026-11-23).
@@ -204,20 +301,31 @@ discussed in this order, because later items depend on earlier ones:
 
 ### Config syntax (decided 2026-11-23)
 
+The config file is where users keep their settings. Example of a config
+file:
+
+```
+# my font size
+font-size = 12
+theme = solarized-dark
+keybind = ctrl+shift+t>new_tab
+keybind = ctrl+shift+w>close_tab
+```
+
 - The config is a plain text file. The framing decision "Kitty style"
   means a plain text file like Kitty's, not Kitty's exact syntax (owner
   clarification, 2026-11-23).
 - Syntax: `key = value`, one setting on each line. Example:
   `font-size = 12`.
 - Comments: lines that start with `#`. Comments are on their own lines.
-- Lists: repeat the key. Example: one `keybind = ...` line for each
-  keybinding.
+- Lists: repeat the key. Example: one `keybind = ...` line for each key
+  binding.
 - Includes: a key loads another file. Theme files use the same syntax.
-- Command line: flags use the same names (`--key=value`).
+- Command line: flags use the same names. Example: `--font-size=14`.
 - Settings GUI: it changes only the lines that it edits. It keeps the
   user's comments and the order of the lines.
 - Parser: poocha's own small parser. Each error shows the line number
-  (feature 28).
+  (feature 28). Example: `line 15: unknown key "font-szie"`.
 - Defined at design time: the key naming (`font-size` or `font_size`)
   and per-OS settings.
 - Facts checked on 2026-11-23:
@@ -230,6 +338,9 @@ discussed in this order, because later items depend on earlier ones:
   - Alacritty: TOML.
 
 ### Settings GUI and non-terminal UI (decided 2026-11-23)
+
+poocha has UI that is not the terminal grid. Examples: tabs, menus,
+dialogs, and the settings window. `egui` draws all of it.
 
 - Toolkit: `egui`, drawn on poocha's wgpu. It is for the settings GUI
   and all non-terminal UI.
@@ -263,6 +374,10 @@ discussed in this order, because later items depend on earlier ones:
     For Wayland, it recommends a GTK build.
 
 ### Crate layout (decided 2026-11-23)
+
+poocha is split into small crates. Each crate has one job. Example:
+`poocha-font` does all font work. Cargo checks that no crate breaks the
+dependency rules.
 
 - Approach: one crate for each thin layer. Then Cargo enforces each
   boundary, builds can run in parallel, and each layer can be tested
@@ -312,10 +427,15 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 **1. GPU rendering**
 
+poocha draws the terminal with the GPU, not the CPU. This makes
+scrolling and output fast.
+
 - Implementation: `wgpu` crate. It selects Vulkan, Metal, or DirectX 12
   per platform. One renderer covers Linux, macOS, and Windows.
 - Technique (proven by both reference projects): font glyphs cached in a
-  GPU texture atlas; each text cell drawn as a quad referencing the atlas.
+  GPU texture atlas; each text cell drawn as a quad referencing the
+  atlas. Example: poocha draws the glyph for `a` into the atlas one
+  time. Then every `a` on the screen uses that cached picture.
 - Design requirement: render-to-texture. Draw the terminal into an
   off-screen texture first, then to the screen. This keeps a slot open
   for post-processing (custom shaders, feature 34).
@@ -328,15 +448,16 @@ All approved features are in v1. There is no v2 plan (owner decision,
   power users change the mode. The exact options are defined at design
   time.
 - Box-drawing characters: poocha draws them with its own code, so each
-  one fills the cell exactly. v1 groups: box drawing, block elements,
-  Powerline symbols. Reference: Ghostty's sprite face
+  one fills the cell exactly. Example: the line characters that `tmux`
+  and `htop` use to draw frames have no gaps. v1 groups: box drawing,
+  block elements, Powerline symbols. Reference: Ghostty's sprite face
   (`../ghostty/src/font/sprite/`, MIT).
 - Frame timing: vsync on by default. This prevents tearing. A config
   option turns on a low-latency mode (vsync off) for power users.
   Risk: Ghostty's docs say that out-of-sync rendering on macOS 14.4+ can
   cause kernel panics. Test this before the option is available on macOS.
 - Redraw only on change: poocha redraws a window only when something on
-  the screen changes. An idle window uses almost no power.
+  the screen changes. Example: an idle window uses almost no power.
 - Render thread: rendering runs on a separate thread, like Ghostty
   (`../ghostty/src/renderer/Thread.zig`).
 - GPU backend fallback:
@@ -352,15 +473,18 @@ All approved features are in v1. There is no v2 plan (owner decision,
 - Implementation: `harfrust` (pure-Rust HarfBuzz port). No C dependency.
   It replaces `rustybuzz`, which is archived (see "Technical
   decisions").
+- Example: in a coding font, `=>` can be drawn as one arrow symbol.
 
 **3. Styled underlines**
 
 - Curly, dotted, dashed, and colored underlines (Kitty's extension,
   also in Ghostty).
+- Example: an editor shows a red curly underline for a spelling error.
 
 **4. Standard basics**
 
-- True color (24-bit).
+- True color (24-bit). Example: a program can use any of 16.7 million
+  colors.
 - Clickable hyperlinks (OSC 8).
 - Mouse support.
 - Scrollback buffer with configurable size.
@@ -368,10 +492,13 @@ All approved features are in v1. There is no v2 plan (owner decision,
 **5. Scrollback search**
 
 - Simple text search in the scrollback buffer.
+- Example: search for an error message that scrolled away one hour ago.
 
 **6. Synchronized rendering**
 
 - Applications can redraw the screen atomically. Prevents flicker.
+- Example: a full-screen program updates the whole screen in one step.
+  The user never sees a half-drawn screen.
 
 ### Windowing
 
@@ -382,13 +509,16 @@ All approved features are in v1. There is no v2 plan (owner decision,
   Kitty's model (`new_os_window`, `detach_tab` in
   `../kitty/kitty/boss.py`).
 - There is no IPC between poocha processes.
-- Crash isolation is per process, not per window.
+- Crash isolation is per process, not per window. Example: if one window
+  crashes, the other windows of the same process also stop. Windows of
+  other poocha processes keep running.
 - Design requirement: window creation goes through one internal function.
   A single-instance mode can be added later.
 
 **8. Tabs**
 
-- Self-drawn tab bar in the GPU UI (Kitty's approach).
+- Self-drawn tab bar in the GPU UI (Kitty's approach). Example: tabs
+  look and work like browser tabs.
 - Scope: new, close, switch, reorder; keyboard shortcuts; titles from
   OSC 0/2 (fallback: program name); activity marker on background tabs.
 - Extras (moved into v1 on 2026-11-23): manual renaming, tab colors,
@@ -398,32 +528,44 @@ All approved features are in v1. There is no v2 plan (owner decision,
 **9. Splits / panes**
 
 - Horizontal and vertical splits inside one window.
+- Example: run an editor on the left and watch logs on the right, in one
+  window.
 
 **10. Automatic window layouts**
 
 - Kitty-style layouts (Kitty has 7: Fat, Grid, Horizontal, Splits, Stack,
   Tall, Vertical). Exact set for poocha to be defined at design time.
+- Example: the Grid layout puts all splits in equal-sized cells
+  automatically.
 
 **11. Quick access drop-down terminal**
 
 - Drop-down terminal on a global hotkey. Needs per-platform hotkey code.
+- Example: press the hotkey in any program. A terminal slides down from
+  the top of the screen.
 
 **12. Session files**
 
 - Save and restore a set of windows/tabs from a session file
   (Kitty's `startup_session` concept).
+- Example: save a "work" session with 3 tabs. Open the same 3 tabs
+  tomorrow with one command.
 
 ### Protocols and integration
 
 **13. Clipboard escape sequences (OSC 52)**
 
-- Programs can set the clipboard. With protection: clipboard *reads*
-  need user consent (Kitty's model). Prevents data theft.
+- Programs can set the clipboard. Example: `tmux` on a remote server can
+  copy text to your local clipboard.
+- With protection: clipboard *reads* need user consent (Kitty's model).
+  Prevents data theft.
 
 **14. Shell integration**
 
 - For bash, zsh, fish, and PowerShell: prompt marks, current-directory
   tracking, jump between prompts.
+- Example: poocha knows where each prompt starts. You can jump to the
+  previous command with one key.
 - Reason for PowerShell: Windows has equal priority. PowerShell is a
   shell built into Windows. Features 56–60 need shell integration.
 - Neither reference project has PowerShell integration, so there is no
@@ -434,15 +576,20 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 - Simple version: terminal programs send OSC 9/777; poocha passes the
   notification to the OS.
+- Example: a long build ends. The OS shows a notification while you work
+  in another window.
 
 **16. Light/dark mode notification**
 
 - Tell terminal applications when the OS theme changes (mode 2031).
+- Example: you switch the OS to dark mode. Programs in poocha can switch
+  to a dark theme automatically.
 
 **17. Sixel graphics**
 
 - Support the Sixel image format. The Kitty graphics protocol is also in
   v1 (feature 35).
+- Example: a program can show an image preview inside the terminal.
 
 **18. Kitty keyboard protocol**
 
@@ -460,6 +607,8 @@ All approved features are in v1. There is no v2 plan (owner decision,
 - poocha ships a set of color themes.
 - Users select a theme in the settings GUI with no file editing. The
   config file can also select a theme.
+- Example: the user picks "Solarized Dark" in the settings GUI. The
+  terminal changes its colors at once.
 - Reference: Ghostty bundles the iTerm2 theme set (MIT license, see
   `../ghostty/build.zig.zon`). The exact theme set is defined at design
   time.
@@ -468,8 +617,11 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 - One search box that finds and runs every action and shortcut.
 - Reason: beginners find features with it.
+- Example: press one key, type "theme", and the palette shows the theme
+  actions.
 - Unicode input: users search characters by name or hex code in the
   command palette, then insert them. There is no separate Unicode UI.
+  Example: search "arrow right" and insert `→`.
 - Reference: Kitty `command_palette` and `unicode_input` kittens,
   Ghostty `toggle_command_palette` action.
 
@@ -481,6 +633,8 @@ All approved features are in v1. There is no v2 plan (owner decision,
 - poocha never uploads reports automatically.
 - Reason: users can attach a report to a bug report. This helps us fix
   bugs early.
+- Example: poocha crashes. A report file is on the disk. The user
+  attaches it to a bug report.
 - The report format is defined at design time.
 - Reference: Ghostty `../ghostty/src/crash/` (Sentry envelope format,
   saved to disk).
@@ -507,6 +661,8 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 - poocha embeds a default font, Nerd Font symbols, and an emoji fallback
   font. Text works with no font install.
+- Example: on a fresh computer with no fonts installed, poocha shows
+  correct text, icons, and emoji.
 - poocha finds a system font for glyphs that are missing.
 - Reference: Ghostty embeds JetBrains Mono, Symbols Nerd Font, and Noto
   emoji fonts (`../ghostty/src/font/embedded.zig`).
@@ -518,7 +674,8 @@ All approved features are in v1. There is no v2 plan (owner decision,
 **24. International and platform input**
 
 - IME composition: poocha shows preedit text for CJK and other input
-  methods.
+  methods. Example: while a Japanese user types, poocha shows the
+  unfinished text before the user confirms it.
 - macOS: the Option key can work as Alt.
 
 **25. Readability**
@@ -526,11 +683,14 @@ All approved features are in v1. There is no v2 plan (owner decision,
 - Light/dark theme pair: one theme for each OS mode. poocha changes the
   theme automatically.
 - Minimum contrast: poocha changes the text color to keep text readable.
+  Example: gray text on a gray background is changed so the user can
+  read it.
 
 **26. Safety prompts**
 
 - Paste protection: poocha asks before an unsafe paste, for example text
-  with newlines.
+  with newlines. Example: you paste 10 lines from a web page. poocha
+  asks first, because the paste could run commands.
 - Close confirmation: poocha asks before it closes a terminal with a
   running process.
 
@@ -538,14 +698,16 @@ All approved features are in v1. There is no v2 plan (owner decision,
 
 - New tabs and splits open in the current working directory.
 - URL detection: URLs are clickable without OSC 8.
-- Link preview: poocha shows the target URL on hover.
+- Link preview: poocha shows the target URL on hover. Example: hover
+  over a link to see the address before you click it.
 - Right-click context menu.
 - Scrollbar.
 - Keys to change the font size.
 
 **28. Config reload and errors**
 
-- poocha reloads the config while it runs.
+- poocha reloads the config while it runs. Example: you change the font
+  size in the file. The window updates with no restart.
 - poocha shows config errors in the UI.
 
 **29. Translation-ready UI**
@@ -558,26 +720,31 @@ All approved features are in v1. There is no v2 plan (owner decision,
 **30. Keyboard customization**
 
 - Key sequences: several keys in one shortcut, such as `ctrl+a>n`.
+  Example: press Ctrl+A, release, then press `n`.
 - Key tables: named sets of shortcuts.
-- Chained actions: one key runs several actions.
+- Chained actions: one key runs several actions. Example: one key opens
+  a new tab and gives it a name.
 - Send text or key codes to the program.
 - Modifier remap: one modifier acts as another.
 
 **31. Window appearance**
 
 - Background opacity and blur.
-- Dim unfocused splits.
+- Dim unfocused splits. Example: the split that has focus stays bright.
+  The other splits become darker.
 - Split zoom: one split fills the tab.
 
 **32. Selection and scrollback options**
 
-- Copy on select (an option).
+- Copy on select (an option). Example: you select text, and poocha
+  copies it at once.
 - Hide the mouse pointer while the user types.
 - Save the scrollback to a file.
 
 **33. CLI tools**
 
-- List fonts, list themes, show config, validate config.
+- List fonts, list themes, show config, validate config. Example:
+  `poocha list-fonts` shows all fonts that poocha can use.
 - Shell completions for bash, zsh, fish, and PowerShell.
 
 ### Advanced features
@@ -588,26 +755,34 @@ These features were planned for v2. The owner moved them into v1 on
 **34. Custom user shaders**
 
 - The render-to-texture design (feature 1) supports this.
+- Example: a user writes a shader that makes the screen look like an old
+  CRT monitor.
 - Shader language (WGSL vs. GLSL/Shadertoy) is decided at
   implementation time.
 
 **35. Kitty graphics protocol**
 
 - Modern image protocol. It is in v1 together with Sixel (feature 17).
+- Example: an image tool shows a photo inside the terminal.
 
 **36. SSH helper**
 
 - Like `ghostty +ssh` and the Kitty `ssh` kitten.
 - Copies shell integration and terminfo to remote servers.
+- Example: the user runs one command. After that, the remote server
+  supports poocha's shell integration and correct terminal settings.
 
 **37. File transfer**
 
 - Copy files over an open SSH session.
+- Example: copy a log file from a server to your computer. No new login
+  is needed.
 - Build it together with the SSH helper (feature 36).
 
 **38. Remote control API**
 
 - Script control of the terminal (Kitty's `kitten @`).
+- Example: a script tells poocha to open a new tab and run a command.
 - Needs a socket API and a security model.
 
 **39. AppleScript / Apple Shortcuts**
@@ -615,15 +790,20 @@ These features were planned for v2. The owner moved them into v1 on
 - macOS only.
 - Build it as a thin layer on top of the remote control API (feature
   38), so all OSes share one scripting model.
+- Example: an Apple Shortcut opens a poocha window with a command.
 
 **40. Hints**
 
 - Select URLs, file names, words, or lines on the screen with the
   keyboard. Then open, copy, or paste them.
+- Example: press one key. Each URL on the screen gets a letter. Type the
+  letter to open that URL.
 
 **41. Broadcast input**
 
 - Type the same input into many terminals.
+- Example: type a command one time. It runs on 4 servers in 4 splits at
+  the same time.
 - Scope: all tabs, splits, and OS windows in one poocha process. There is
   no broadcast to other processes, because there is no IPC (feature 7).
 
@@ -631,11 +811,14 @@ These features were planned for v2. The owner moved them into v1 on
 
 - Keyboard text selection: the user changes the selection with keys.
 - Marks: poocha highlights text that matches a regex.
+- Example: highlight every line that contains the word `error`.
 
 **43. Regex links and open actions**
 
 - Regex links: text that matches a regex is clickable.
 - Open actions: rules that decide what a link click does.
+- Example: text like `src/main.rs:42` becomes clickable. A click opens
+  the file in the editor at line 42.
 
 **44. Background image**
 
@@ -645,24 +828,30 @@ These features were planned for v2. The owner moved them into v1 on
 
 - Read-only mode: block input to the program.
 - Float on top: keep the window above other windows.
-- Undo close: bring back a closed window, tab, or split.
+- Undo close: bring back a closed window, tab, or split. Example: you
+  close a tab by mistake. One key brings it back.
 
 **46. Command-finished notification**
 
 - Notify the user when a long command ends. This uses shell integration
   (feature 14).
+- Example: a 10-minute build ends. poocha sends a notification while you
+  read the news.
 
 **47. Session management**
 
 - Switch between sessions, and save the current state as a session. This
   extends feature 12.
 - Restore windows after logout or restart.
+- Example: you restart the computer. poocha opens the same windows
+  again.
 
 **48. Program and scrollback tools**
 
 - Overlay windows: open a program on top of the current window.
 - Pipe the screen or the scrollback to a program.
-- Open the scrollback in a pager.
+- Open the scrollback in a pager. Example: open the scrollback in
+  `less` and search it with the pager's keys.
 
 **49. Window navigation**
 
@@ -673,11 +862,14 @@ These features were planned for v2. The owner moved them into v1 on
 **50. Font chooser**
 
 - Pick and preview fonts in the settings GUI.
+- Example: click a font name. The preview shows your terminal text in
+  that font.
 
 **51. Platform integration**
 
 - Auto-update.
-- File manager "Open in poocha" entries (Linux).
+- File manager "Open in poocha" entries (Linux). Example: right-click a
+  folder in the file manager. Click "Open in poocha".
 - macOS Services and dock drop.
 
 ### New ways to use the terminal
@@ -695,6 +887,8 @@ decision, 2026-11-23.
   Ctrl+V work as described above.
 - Default: on. A setting turns it off. Reason: beginners expect these
   keys. Power users can turn it off.
+- Example: a beginner selects text and presses Ctrl+C. The text is
+  copied, as in every other program.
 - Ctrl+V also has a job in shells (insert the next key literally) and
   in vim (block select). To send Ctrl+V to the program, the user presses
   a key that sends key codes (feature 30). The default key is defined
@@ -713,12 +907,16 @@ decision, 2026-11-23.
 **55. Shortcut overlay**
 
 - The user holds one key to see all shortcuts on the screen.
+- Example: hold the key for a moment. An overlay shows every shortcut.
 - The key is defined at design time.
 
 **56. Command blocks (main new idea)**
 
 - Each command and its output make one block.
 - The user can select, copy, collapse, or re-run a block.
+- Example: you run `make`. The command and its 200 lines of output are
+  one block. You collapse the block. The output is hidden, and the
+  screen stays clean.
 - Reference: Kitty `show_last_command_output` and
   `mouse_show_command_output` (`../kitty/kitty/options/definition.py`).
 
@@ -726,10 +924,14 @@ decision, 2026-11-23.
 
 - Each block shows its exit status, run time, and start time.
 - A failed command gets a red mark.
+- Example: a block shows "exit code 1, 12 seconds, started 14:03". The
+  red mark shows that the command failed.
 
 **58. Click to move cursor**
 
 - The user clicks in the prompt to move the text cursor.
+- Example: you wrote a long command. You click in the middle of it. The
+  cursor moves there. You fix the typo.
 - Reference: Ghostty `cursor-click-to-move`
   (`../ghostty/src/config/Config.zig`), Kitty
   `mouse_handle_click ... prompt` (`../kitty/kitty/options/definition.py`).
@@ -737,6 +939,8 @@ decision, 2026-11-23.
 **59. Sticky command header**
 
 - When the output is long, the command stays at the top of the view.
+- Example: a command prints 500 lines. You scroll through the output.
+  The command itself stays visible at the top.
 
 **60. Error actions**
 
@@ -747,7 +951,9 @@ decision, 2026-11-23.
 
 - Actions:
   - Plain language to a command. poocha types the command into the
-    prompt without Enter.
+    prompt without Enter. Example: you type "find large files". poocha
+    types `find . -size +100M` into the prompt. You check it and press
+    Enter.
   - Explain an error. This is an action of feature 60.
   - Explain a command or its output.
 - Model: the user picks the provider. There are two kinds:
@@ -812,6 +1018,8 @@ decision, 2026-11-23.
 - The user opens a multi-line text box and writes a command.
 - poocha pastes the text into the prompt without Enter. The shell keeps
   control, so shell features do not break.
+- Example: you write a 5-line script in the text box. poocha puts it in
+  the prompt. You check it and press Enter.
 - Open: it is not known if PowerShell supports bracketed paste (mode
   2004). Without it, multi-line text can run line by line.
 
@@ -827,7 +1035,7 @@ feature later.
 | Embeddable terminal library | Not set | No public library in v1. The separate terminal core crate keeps this possible. |
 | Subpixel (LCD) anti-aliasing | Not set | v1 uses grayscale anti-aliasing only. |
 | More self-drawn symbol groups | Not set | Braille, geometric shapes, symbols for legacy computing, branch symbols. v1 draws box drawing, block elements, and Powerline only. |
-| Screen reader support | Not set | A custom GPU UI gives screen readers no text. The v1 design must allow this feature to be added later. |
+| Screen reader support | Not set | A screen reader reads the screen aloud for blind users. A custom GPU UI gives screen readers no text. The v1 design must allow this feature to be added later. |
 | GUI translations | Not set | Feature 29 makes the UI ready for translations. |
 | Protocols that only one reference project supports | Not set | Decided during VT parser design. See `target-system.md` section 4.1. |
 | Other features in `target-system.md` section 4 | Not set | All items in section 4 that this PRD does not list. |
@@ -844,7 +1052,7 @@ feature later.
 | Kitty's separate tools | `icat`, `choose-files`, `panel`, `desktop-ui`, `remote_file`, hyperlinked grep, `edit-in-kitty`, `clone-in-kitty`, notify and clipboard CLIs. They are separate programs, not terminal features. |
 | Window logo | An image drawn over each window (Kitty). Low value for users. |
 | AI agent mode | The AI runs commands by itself. Prompt injection makes this dangerous: text in a file or web page can tell the model to do bad things. Rejected for now. |
-| Own input editor (full replacement) | poocha's text box replaces the shell's line editor. It breaks shell features: custom keybindings, vi mode, Ctrl+R history search, Tab completion, and plugin syntax highlighting. Rejected for now. Feature 64 is the lighter version. |
+| Own input editor (full replacement) | poocha's text box replaces the shell's line editor. It breaks shell features: custom key bindings, vi mode, Ctrl+R history search, Tab completion, and plugin syntax highlighting. Rejected for now. Feature 64 is the lighter version. |
 
 ## Build order
 
