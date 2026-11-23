@@ -45,6 +45,9 @@ the key points:
 - **Platforms:** Linux, macOS, Windows (Windows 10 version 1809 or
   newer).
 - **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
+  The terminal renderer draws the grid, cursor, selection, and block
+  decorations. `egui` (on poocha's wgpu) draws all other UI, including
+  the settings GUI, on all three platforms.
 - **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal
   renders to an off-screen texture first.
 - **Text shaping:** `harfrust` (it replaces `rustybuzz`, which is
@@ -136,8 +139,7 @@ Never commit credentials.
 The PRD does not decide these items. **Ask the user before you commit to any
 of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. Settings GUI approach (GPU-drawn or native) and platforms
-2. Crate layout (decided: the terminal core is a separate crate with no UI
+1. Crate layout (decided: the terminal core is a separate crate with no UI
    code; the rest is open)
 
 Keep this file consistent with `CLAUDE.md`.

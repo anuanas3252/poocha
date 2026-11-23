@@ -37,7 +37,7 @@ also an advanced terminal for power users.
 | --- | --- |
 | Language | Rust |
 | Platforms | Linux, macOS, Windows (Windows 10 version 1809 or newer) |
-| UI approach | Custom GPU UI (draw everything ourselves, like Kitty) |
+| UI approach | Custom GPU UI (draw everything ourselves, like Kitty). The non-terminal UI uses `egui` on poocha's wgpu (see "Technical decisions"). |
 | Settings | Plain text config file **plus** a settings GUI. The syntax is in "Technical decisions". |
 | Terminal core | A separate crate with no UI code (parsing and terminal state). This makes tests easier and keeps an embeddable library possible later. The rest of the crate layout is defined at design time. |
 
@@ -52,7 +52,7 @@ discussed in this order, because later items depend on earlier ones:
 4. Sync vs. async (decided, see below)
 5. Font rasterizer and font discovery (decided, see below)
 6. Config syntax (decided, see below)
-7. Settings GUI approach
+7. Settings GUI approach (decided, see below)
 8. Crate layout (the rest)
 
 ### Windowing (decided 2026-11-23)
@@ -63,7 +63,8 @@ discussed in this order, because later items depend on earlier ones:
 - Menus:
   - macOS: a native menu bar. The crate for it (`muda` or direct
     `objc2`) is defined at design time.
-  - All other menus: poocha draws them itself, on all platforms. There
+  - All other menus: poocha draws them itself (with `egui`), on all
+    platforms. There
     is no GTK dependency.
 - Quick terminal (feature 11): `global-hotkey` gives the global hotkey
   on Windows, macOS, and X11. The Wayland hotkey and the Wayland
@@ -228,6 +229,39 @@ discussed in this order, because later items depend on earlier ones:
     includes a file. Theme files use "the same syntax and same
     configuration options".
   - Alacritty: TOML.
+
+### Settings GUI and non-terminal UI (decided 2026-11-23)
+
+- Toolkit: `egui`, drawn on poocha's wgpu. It is for the settings GUI
+  and all non-terminal UI.
+- Platforms: Linux, macOS, and Windows, with the same look.
+- Split of work:
+  - The terminal renderer draws the grid, the cursor, the selection,
+    and the block decorations (features 56, 57, 59).
+  - `egui` draws everything else: tabs, menus, the command palette,
+    dialogs, popups, overlays, the first-run guide, the font chooser,
+    AI setup, and settings.
+- Style: a custom egui style for the minimal look.
+- Versions: use the same `harfrust` and `skrifa` versions as egui where
+  possible. This is decided at design time.
+- Check at design time: egui must fit "redraw only on change"
+  (feature 1).
+- Trade-off (accepted by the owner): a thin layer does not work well for
+  a UI toolkit. This choice is harder to change later than the other
+  decisions.
+- Facts checked on 2026-11-23:
+  - `egui` 0.37.0 (MIT OR Apache-2.0). `egui-wgpu` needs `wgpu ^30.0`.
+    `egui-winit` needs `winit ^0.30.13` and `accesskit_winit ^0.34`.
+    These match poocha's choices.
+  - `egui-winit` handles IME events (`WindowEvent::Ime`).
+  - egui's text stack (`epaint` 0.37.0): `harfrust ^0.12`,
+    `skrifa ^0.44`, `vello_cpu ^0.2`.
+  - Other toolkits did not fit: `iced` 0.14.0 needs `wgpu ^27`,
+    `floem` 0.2.0 needs `wgpu ^22`, `xilem`/`masonry` 0.4.0 need
+    `accesskit_winit ^0.29`, and `slint` 1.19.0 is GPL-3.0 or Slint's
+    own licenses.
+  - `wry` (webview) supports "Linux (X11 Only)" with a window handle.
+    For Wayland, it recommends a GTK build.
 
 ## Approved features
 
@@ -842,3 +876,6 @@ CI builds and tests all three platforms in every milestone.
   each ported file.
 - Fonts: `fontique` is before 1.0, so its API can change. The thin font
   layer limits the effect on the rest of poocha.
+- UI toolkit: `egui` is hard to replace later. Its `harfrust` and
+  `skrifa` versions can differ from poocha's. Then Cargo builds two
+  copies, and the binary gets larger.

@@ -41,7 +41,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Shell integration:** bash, zsh, fish, and PowerShell.
 - **Language:** Rust.
 - **Platforms:** Linux, macOS, Windows (Windows 10 version 1809 or newer).
-- **UI:** custom GPU UI. poocha draws everything itself, like Kitty.
+- **UI:** custom GPU UI. poocha draws everything itself, like Kitty. The terminal renderer draws the grid, cursor, selection, and block decorations. `egui` (on poocha's wgpu) draws all other UI, including the settings GUI, on all three platforms.
 - **Rendering:** `wgpu`. Glyphs go in a GPU texture atlas. The terminal renders to an off-screen texture first.
 - **Text shaping:** `harfrust` (it replaces `rustybuzz`, which is archived).
 - **Fonts:** `skrifa` plus a rasterizer on all platforms, so text looks the same on all OSes. `fontique` finds system and fallback fonts. All of this is behind a thin poocha font layer.
@@ -58,8 +58,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 
 The PRD does not decide these items. **Ask the user before you commit to any of them.** Discuss them in this order (PRD section "Technical decisions"):
 
-1. Settings GUI approach (GPU-drawn or native) and platforms
-2. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
+1. Crate layout (decided: the terminal core is a separate crate with no UI code; the rest is open)
 
 ## Current state
 
