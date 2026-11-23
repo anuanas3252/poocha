@@ -64,8 +64,7 @@ discussed in this order, because later items depend on earlier ones:
   - macOS: a native menu bar. The crate for it (`muda` or direct
     `objc2`) is defined at design time.
   - All other menus: poocha draws them itself (with `egui`), on all
-    platforms. There
-    is no GTK dependency.
+    platforms. There is no GTK dependency.
 - Quick terminal (feature 11): `global-hotkey` gives the global hotkey
   on Windows, macOS, and X11. The Wayland hotkey and the Wayland
   layer-shell window are decided at the design of feature 11.
