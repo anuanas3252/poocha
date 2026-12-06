@@ -51,10 +51,15 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **VT parser and terminal state:** poocha's own parser in Rust (a port of Ghostty's design, MIT, with attribution) and its own grid, scrollback, and modes in the core crate. Tests from M1: unit tests, fuzz tests, `vttest`, and an app test list. Write the plain-text fast path as scalar code first. Add SIMD only after a benchmark. Plan the grid for command blocks from M1 (a spike runs in M1).
 - **Threads (sync model):** no async runtime on the hot path. Each terminal has a reader thread (blocking reads) and a writer thread. Each window has a render thread. The main thread runs winit. The core crate has no I/O and no threads.
 - **Terminal state ownership (Ghostty model):** each terminal state has one mutex. The reader thread parses while it holds the mutex. The render thread holds it only to copy a snapshot, then draws without it.
-- **Crates:** a Cargo workspace with one crate for each thin layer: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, `poocha-render`, `poocha-config`, `poocha-ui`, and the binary `poocha`. The PRD section "Crate layout" has the dependency rules. Create each crate when its milestone starts.
+- **Crates:** a Cargo workspace with one crate for each thin layer: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, `poocha-render`, `poocha-config`, `poocha-ui`, and the binary `poocha`, all under `crates/`. Create each crate when its milestone starts. M0 and M1 need only `poocha-core`.
+  - Dependency rules: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, and `poocha-config` use no other poocha crate. `poocha-render` uses `poocha-core` and `poocha-font`. `poocha-ui` uses `poocha-config`. Only the binary uses all crates. No crate uses the binary.
+  - Not crates: `shell-integration/` (scripts for each shell) and `terminfo/` (the poocha terminfo source).
+  - The AI code goes in `poocha-ai`, behind a Cargo feature, so a build can remove it.
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY, a bundled one first (after a license check), then the system one. Build the system ConPTY path first.
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** release 1 is public after M3. Later features come in groups, based on user feedback (PRD section "Releases"). The PRD section "Build order" sets milestones M0–M3. Features 10, 34, 37, 39, and 44 are rejected.
+- **Next milestone (M0):** Rust toolchain, Cargo workspace with `poocha-core`, CI for all three platforms, license files, a benchmark of other terminals, and the competitor analysis. M1 is the terminal core with no UI.
+- **Security rule:** never send untrusted text back to the shell in a reply sequence. Example: do not report a window title that a program set.
 - **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
 - **Settings:** a plain text config file and a settings GUI. Syntax: `key = value`, one setting on each line, `#` comments on their own lines, repeated keys for lists.
 
@@ -82,7 +87,7 @@ The parent directory `Poocha Terminal/` holds two terminal emulators next to thi
 They are reference material and not part of this repo. Do not edit them. You can read them for design ideas.
 
 - Do not copy code from `../kitty` into poocha. poocha is MIT OR Apache-2.0, and Kitty is GPL-3.0.
-- You can reuse Ghostty code under MIT, with attribution.
+- You can reuse Ghostty code under MIT. Keep the MIT copyright notice and attribution in each ported file.
 
 ## Commands (once `Cargo.toml` exists)
 
@@ -92,6 +97,7 @@ cargo run
 cargo test
 cargo test <name_substring>          # run matching tests
 cargo test -- --exact path::to::test # run a single test exactly
+cargo test -p poocha-core            # test one crate
 cargo clippy --all-targets
 cargo fmt
 ```

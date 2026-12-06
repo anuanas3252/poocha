@@ -17,10 +17,10 @@ All agents and Kimi must follow these rules in this project:
 
 Read these files before you do design or code work:
 
-- `documents/PRD.md` — the product requirements. It holds only decisions
-  that the project owner approved.
+- `documents/PRD.md` — the product requirements. It is the source of
+  truth. It holds only decisions that the project owner approved.
 - `documents/target-system.md` — an analysis of Ghostty and Kitty
-  (features, languages, platforms).
+  (features, languages, platforms). It is the reference for the design.
 
 Do not add a decision to `PRD.md` until the owner approves it.
 
@@ -84,29 +84,57 @@ the key points:
   `poocha`. The PRD section "Crate layout" has the dependency rules.
   Create each crate when its milestone starts.
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`.
-  Windows: ConPTY, a bundled one first (after a license check), then
-  the system one. Build the system ConPTY path first.
+  Windows: ConPTY. poocha prefers a bundled ConPTY (after a license
+  check) and falls back to the system one. Build the system ConPTY path
+  first.
 - **Process model:** one process can own many OS windows. Each new launch
   starts a new process. Window creation goes through one internal
   function.
 - **Scope:** release 1 is public after M3. Later features come in
-  groups, based on user feedback (PRD section "Releases"). The PRD
-  section "Build order" sets milestones M0–M3. Features 10, 34, 37, 39,
-  and 44 are rejected.
+  groups, based on user feedback (PRD section "Releases"). Features 10,
+  34, 37, 39, and 44 are rejected.
 - **Platforms in development:** Linux, macOS, and Windows get equal
   priority from the start. CI builds and tests all three.
 - **Settings:** a plain text config file and a settings GUI. Syntax:
   `key = value`, one setting on each line, `#` comments on their own
   lines, repeated keys for lists.
 
+## Milestones
+
+The PRD section "Build order" sets milestones M0–M3 for release 1. Each
+milestone gives a working program that we can test.
+
+| Milestone | Work | Result |
+| --- | --- | --- |
+| M0 | Setup: Rust toolchain, Cargo workspace with `poocha-core`, CI for all three platforms, license files, benchmark of other terminals, competitor analysis | We can build and test on all three platforms |
+| M1 | Terminal core with no UI: VT parser, grid, scrollback, modes, terminfo entry, command-block spike | Tests run on program output with no window |
+| M2 | First window: renderer, fonts, input, basic config, egui text spike, render-to-texture decision | One usable terminal window |
+| M3 | Daily use: tabs, splits, shell integration, command blocks, small settings GUI, signed installers | Release 1 is public |
+
+## Repository layout
+
+There is no code yet. The repo holds only documents:
+
+```
+README.md                    one-line project title
+AGENTS.md                    this file
+CLAUDE.md                    the same project information for Claude Code
+documents/PRD.md             product requirements (source of truth)
+documents/target-system.md   analysis of Ghostty and Kitty
+.gitignore                   standard Rust/Cargo ignores, plus cargo mutants output
+```
+
+There is no `Cargo.toml` and no `crates/`. The PRD section "Crate layout"
+shows the target layout of the workspace.
+
 ## Current state
 
-There is no code yet. The committed files are `README.md`, `.gitignore`,
-`AGENTS.md`, `CLAUDE.md`, and `documents/`. There is no `Cargo.toml` and
-no `crates/`.
-
-The Rust toolchain is **not installed** on this machine. Install it via
-rustup before you run a Cargo command.
+- There is no code yet. Only the files in "Repository layout" exist.
+- The Rust toolchain is **not installed** on this machine (no `cargo` or
+  `rustc` on PATH). Install it via rustup before you run a Cargo command.
+- Git: the repo has two branches, `main` and `dev`. All document work is
+  on `dev` (18 commits ahead of `main` at the time of writing). The
+  current checkout is `dev`.
 
 ## Reference projects
 
@@ -121,7 +149,8 @@ You can read them for design ideas.
 
 - Do not copy code from `../kitty` into poocha. poocha is MIT OR
   Apache-2.0, and Kitty is GPL-3.0.
-- You can reuse Ghostty code under MIT, with attribution.
+- You can reuse Ghostty code under MIT, with attribution. Keep the MIT
+  copyright notice and attribution in each ported file.
 
 ## Build and test commands
 
@@ -142,20 +171,34 @@ later. It is not set up yet.
 No source code exists yet, so there are no project conventions. When
 scaffolding starts, follow standard Rust defaults: rustfmt formatting,
 idiomatic naming (`snake_case` functions/modules, `CamelCase` types), and
-clippy-clean code.
+clippy-clean code. Write code comments in Simplified Technical English
+(see "Communication rules").
 
 ## Testing instructions
 
-No tests exist yet. The PRD sets the tests for the terminal core: unit
-tests for each sequence, fuzz tests for the parser, `vttest`, and an app
-test list (vim, neovim, tmux, htop, less, fzf, ssh), from M1. The rest
-of the test strategy is not decided.
+No tests exist yet. The PRD sets the tests for the terminal core, from M1:
+
+- Unit tests for each escape sequence.
+- Fuzz tests for the parser. A fuzz test sends random bytes to the parser
+  to find crashes.
+- `vttest` for conformance.
+- An app test list: vim, neovim, tmux, htop, less, fzf, and ssh. This
+  list is the main compatibility test, together with `vttest`.
+
+The core crate has no I/O and no threads, so M1 tests run with no PTY and
+no window. The rest of the test strategy is not decided.
 
 ## Security considerations
 
-No code, dependencies, or secrets handling exists yet. Commit `Cargo.lock`,
-because this is a binary crate. Audit new dependencies before you add them.
-Never commit credentials.
+- No code, dependencies, or secrets handling exists yet.
+- Commit `Cargo.lock`, because this is a binary crate.
+- Audit new dependencies before you add them.
+- Never commit credentials.
+- Design rule from the PRD: poocha never sends untrusted text back to the
+  shell in a reply sequence. Example: a program sets the window title to
+  text that contains a command. If poocha reports the title back, the
+  shell can run that command.
+- Follow the license rules in "Reference projects" for all reused code.
 
 ## Notes for agents
 
