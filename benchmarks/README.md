@@ -139,6 +139,21 @@ Printed key: `size_kb <N>`.
 On Linux, pass the installed binary's path.
 On macOS, pass the `.app` bundle.
 
+## Windows notes
+
+- Use the scripts in `benchmarks/windows/`. They take the same arguments
+  and print the same keys as the unix scripts.
+- Run each script with
+  `powershell -ExecutionPolicy Bypass -File benchmarks/windows/<script>.ps1`.
+- The Windows subjects are Alacritty and Windows Terminal.
+- Throughput on Windows: `throughput.ps1` prints the in-terminal command.
+  It runs `type benchmarks\bigfile.txt` in `cmd`, wrapped in PowerShell
+  `Measure-Command`. All Windows terminals use the same writer (`cmd type`).
+  Record the printed `TotalSeconds` value. Run it 3 times per terminal and
+  record the median.
+- Memory on Windows: Windows Terminal has tabs. Alacritty has no tabs.
+  Use 10 windows for Alacritty. Record this in the notes under the table.
+
 ## Latency
 
 See `latency-protocol.md`.
