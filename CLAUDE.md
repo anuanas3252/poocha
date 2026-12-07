@@ -36,7 +36,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Mission:** easy for beginners, and advanced for power users. Minimal UI look and a minimal first release, optimal performance with measurable targets, multi-OS.
 - **Vision:** attract more people to use the terminal.
 - **Release 1 user:** the beginner (a student or a developer who is new to the terminal). poocha must not block power users.
-- **License:** MIT OR Apache-2.0. The license files are not in the repo yet.
+- **License:** MIT OR Apache-2.0. The license files are in the repo: `LICENSE-MIT` and `LICENSE-APACHE`.
 - **Design principle:** poocha can change old terminal *UI* conventions. It must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so existing programs work.
 - **New ways to use the terminal:** PRD features 52–64. The main new idea is command blocks (features 56 and 57).
 - **AI assistant (feature 61):** off by default. It only suggests, and the user runs the command. The user picks a cloud provider (own API key) or a local model. poocha runs no AI service. It is a release 2 candidate.
@@ -69,13 +69,20 @@ All M0 technical decisions are made. See the PRD section "Technical decisions".
 
 Many PRD items say "defined at design time". These are still open. **Ask the user before you choose one of them.**
 
-Other open items: the performance target numbers (after the M0 benchmark), render-to-texture (M2), and the copyright holder name for the license files.
+Other open items: the performance target numbers (after the M0 benchmark) and render-to-texture (M2). The copyright holder name for the license files is decided: `anuanas3252`.
 
 ## Current state
 
-There is no code yet. The committed files are `README.md`, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, and `documents/`. There is no `Cargo.toml` and no `crates/`.
+M0 setup is mostly done. M0 is not done yet. The repo has code, CI, and benchmark files now:
 
-The Rust toolchain is **not installed** on this machine (no `cargo`/`rustc` on PATH, no `~/.rustup`). Install it via rustup before you run a Cargo command.
+- The Rust toolchain is installed on this machine (rustup, channel stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If `cargo` is not on PATH, run `source ~/.cargo/env` first.
+- The Cargo workspace exists with `crates/poocha-core`. It is a skeleton lib crate with one unit test.
+- CI runs on GitHub Actions (`.github/workflows/ci.yml`). It is green on Linux, macOS, and Windows.
+- The benchmark: the Linux runs are done. The numbers are in `benchmarks/results.md`. The benchmark packages were purged from this machine after the runs.
+- The competitor analysis is done: `documents/competitor-analysis.md`.
+- Open owner work for M0: the macOS and Windows benchmark runs, all latency videos, and the performance targets in the PRD.
+- Git: the repo has two branches, `main` and `dev`. All work is on `dev`. The current checkout is `dev`.
+- Design specs and implementation plans are in `docs/superpowers/`.
 
 ## Reference projects
 
@@ -89,7 +96,7 @@ They are reference material and not part of this repo. Do not edit them. You can
 - Do not copy code from `../kitty` into poocha. poocha is MIT OR Apache-2.0, and Kitty is GPL-3.0.
 - You can reuse Ghostty code under MIT. Keep the MIT copyright notice and attribution in each ported file.
 
-## Commands (once `Cargo.toml` exists)
+## Commands
 
 ```sh
 cargo build

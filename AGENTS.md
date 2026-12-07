@@ -35,8 +35,8 @@ the key points:
 - **Vision:** attract more people to use the terminal.
 - **Release 1 user:** the beginner (a student or a developer who is new
   to the terminal). poocha must not block power users.
-- **License:** MIT OR Apache-2.0. The license files are not in the repo
-  yet.
+- **License:** MIT OR Apache-2.0. The license files are in the repo:
+  `LICENSE-MIT` and `LICENSE-APACHE`.
 - **Design principle:** poocha can change old terminal *UI* conventions. It
   must keep *protocol* conventions (VT/ANSI escape sequences) compatible, so
   existing programs work.
@@ -113,28 +113,46 @@ milestone gives a working program that we can test.
 
 ## Repository layout
 
-There is no code yet. The repo holds only documents:
+The repo has code, CI, and benchmark files now:
 
 ```
-README.md                    one-line project title
+README.md                    one-line project title, with the license note
 AGENTS.md                    this file
 CLAUDE.md                    the same project information for Claude Code
-documents/PRD.md             product requirements (source of truth)
-documents/target-system.md   analysis of Ghostty and Kitty
+Cargo.toml                   the workspace root
+Cargo.lock                   the committed lockfile
+rust-toolchain.toml          pins the stable toolchain, with clippy and rustfmt
+LICENSE-MIT                  the MIT license text
+LICENSE-APACHE               the Apache-2.0 license text
+crates/poocha-core/          the first crate (a skeleton lib crate)
+benchmarks/                  protocol, scripts, and results for the M0 benchmark
+.github/workflows/ci.yml     CI for Linux, macOS, and Windows
+documents/                   PRD.md, target-system.md, competitor-analysis.md
+docs/superpowers/            design specs and implementation plans
 .gitignore                   standard Rust/Cargo ignores, plus cargo mutants output
 ```
 
-There is no `Cargo.toml` and no `crates/`. The PRD section "Crate layout"
-shows the target layout of the workspace.
+The workspace has only `poocha-core`. The PRD section "Crate layout"
+shows the target layout of the workspace. Create each crate when its
+milestone starts.
 
 ## Current state
 
-- There is no code yet. Only the files in "Repository layout" exist.
-- The Rust toolchain is **not installed** on this machine (no `cargo` or
-  `rustc` on PATH). Install it via rustup before you run a Cargo command.
-- Git: the repo has two branches, `main` and `dev`. All document work is
-  on `dev` (18 commits ahead of `main` at the time of writing). The
-  current checkout is `dev`.
+- M0 setup is mostly done. M0 is not done yet. See the open items below.
+- The Rust toolchain is installed on this machine (rustup, channel
+  stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If
+  `cargo` is not on PATH, run `source ~/.cargo/env` first.
+- The Cargo workspace exists with `crates/poocha-core`. It is a skeleton
+  lib crate with one unit test.
+- CI runs on GitHub Actions. It is green on Linux, macOS, and Windows.
+- The benchmark: the Linux runs are done. The numbers are in
+  `benchmarks/results.md`. The benchmark packages were purged from this
+  machine after the runs.
+- The competitor analysis is done: `documents/competitor-analysis.md`.
+- Open owner work for M0: the macOS and Windows benchmark runs, all
+  latency videos, and the performance targets in the PRD.
+- Git: the repo has two branches, `main` and `dev`. All work is on
+  `dev`. The current checkout is `dev`.
 
 ## Reference projects
 
@@ -154,7 +172,7 @@ You can read them for design ideas.
 
 ## Build and test commands
 
-Standard Cargo commands apply once the crate is scaffolded:
+Standard Cargo commands work now:
 
 - `cargo build` — compile
 - `cargo run` — run the binary
@@ -162,9 +180,8 @@ Standard Cargo commands apply once the crate is scaffolded:
 - `cargo clippy --all-targets` — lint
 - `cargo fmt` — format
 
-These commands **will fail** now, because `Cargo.toml` does not exist. The
-`.gitignore` covers `cargo mutants` output, so mutation testing may be added
-later. It is not set up yet.
+The `.gitignore` covers `cargo mutants` output, so mutation testing may be
+added later. It is not set up yet.
 
 ## Code style guidelines
 
@@ -209,7 +226,7 @@ Many PRD items say "defined at design time". These are still open. **Ask
 the user before you choose one of them.**
 
 Other open items: the performance target numbers (after the M0
-benchmark), render-to-texture (M2), and the copyright holder name for
-the license files.
+benchmark) and render-to-texture (M2). The copyright holder name for
+the license files is decided: `anuanas3252`.
 
 Keep this file consistent with `CLAUDE.md`.
