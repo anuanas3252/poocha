@@ -146,8 +146,8 @@ milestone starts.
   lib crate with one unit test.
 - CI runs on GitHub Actions. It is green on Linux, macOS, and Windows.
 - The benchmark: the Linux runs are done. The numbers are in
-  `benchmarks/results.md`. The benchmark packages were purged from this
-  machine after the runs.
+  `benchmarks/results.md`. The owner purged the benchmark packages from
+  this machine after the runs.
 - The competitor analysis is done: `documents/competitor-analysis.md`.
 - Open owner work for M0: the macOS and Windows benchmark runs, all
   latency videos, and the performance targets in the PRD.
@@ -185,15 +185,16 @@ added later. It is not set up yet.
 
 ## Code style guidelines
 
-No source code exists yet, so there are no project conventions. When
-scaffolding starts, follow standard Rust defaults: rustfmt formatting,
+The skeleton crate exists, so project conventions are small now. They
+grow with the code. Follow standard Rust defaults: rustfmt formatting,
 idiomatic naming (`snake_case` functions/modules, `CamelCase` types), and
 clippy-clean code. Write code comments in Simplified Technical English
 (see "Communication rules").
 
 ## Testing instructions
 
-No tests exist yet. The PRD sets the tests for the terminal core, from M1:
+One smoke test exists in `poocha-core`. The PRD test list starts in M1.
+The PRD sets the tests for the terminal core, from M1:
 
 - Unit tests for each escape sequence.
 - Fuzz tests for the parser. A fuzz test sends random bytes to the parser
@@ -207,7 +208,8 @@ no window. The rest of the test strategy is not decided.
 
 ## Security considerations
 
-- No code, dependencies, or secrets handling exists yet.
+- The workspace exists. It has no dependencies and no secrets handling
+  yet.
 - Commit `Cargo.lock`, because this is a binary crate.
 - Audit new dependencies before you add them.
 - Never commit credentials.
@@ -226,7 +228,7 @@ Many PRD items say "defined at design time". These are still open. **Ask
 the user before you choose one of them.**
 
 Other open items: the performance target numbers (after the M0
-benchmark) and render-to-texture (M2). The copyright holder name for
-the license files is decided: `anuanas3252`.
+benchmark) and render-to-texture (M2). The owner decided the copyright
+holder name for the license files: `anuanas3252`.
 
 Keep this file consistent with `CLAUDE.md`.

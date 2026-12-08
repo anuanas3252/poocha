@@ -69,7 +69,7 @@ All M0 technical decisions are made. See the PRD section "Technical decisions".
 
 Many PRD items say "defined at design time". These are still open. **Ask the user before you choose one of them.**
 
-Other open items: the performance target numbers (after the M0 benchmark) and render-to-texture (M2). The copyright holder name for the license files is decided: `anuanas3252`.
+Other open items: the performance target numbers (after the M0 benchmark) and render-to-texture (M2). The owner decided the copyright holder name for the license files: `anuanas3252`.
 
 ## Current state
 
@@ -78,7 +78,7 @@ M0 setup is mostly done. M0 is not done yet. The repo has code, CI, and benchmar
 - The Rust toolchain is installed on this machine (rustup, channel stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If `cargo` is not on PATH, run `source ~/.cargo/env` first.
 - The Cargo workspace exists with `crates/poocha-core`. It is a skeleton lib crate with one unit test.
 - CI runs on GitHub Actions (`.github/workflows/ci.yml`). It is green on Linux, macOS, and Windows.
-- The benchmark: the Linux runs are done. The numbers are in `benchmarks/results.md`. The benchmark packages were purged from this machine after the runs.
+- The benchmark: the Linux runs are done. The numbers are in `benchmarks/results.md`. The owner purged the benchmark packages from this machine after the runs.
 - The competitor analysis is done: `documents/competitor-analysis.md`.
 - Open owner work for M0: the macOS and Windows benchmark runs, all latency videos, and the performance targets in the PRD.
 - Git: the repo has two branches, `main` and `dev`. All work is on `dev`. The current checkout is `dev`.

@@ -16,6 +16,7 @@ Per-tab delta = (RSS 10 tabs - RSS 1 tab) / 9.
 Notes:
 
 - Machine: Ubuntu 26.04.1 LTS. Kernel 7.0.0-44-generic. AMD Ryzen 7 7445HS. GNOME Wayland session.
+- Power cable: connected. (Owner confirmed 2026-12-08.)
 - The protocol needs the same window size for all terminals. The default sizes differed (Ghostty 26x79, Kitty 22x71, Alacritty 33x88). We set 80 columns x 24 rows for all runs. We verified the size with `stty size` inside each terminal.
 - Launch prefixes used:
   - Ghostty: `ghostty --window-width=81 --window-height=27 -e`. Ghostty needs 81 and 27 to give an 80x24 grid on this GNOME session.
@@ -28,7 +29,7 @@ Notes:
   - Kitty: 10 tabs. We opened the tabs with kitty remote control (`kitty @ --to <socket> launch --type=tab`). The socket needs `-o allow_remote_control=yes --listen-on unix:/tmp/kitty-bench.sock` at launch. All tabs share one process. `kitty @ ls` confirmed 10 tabs.
   - Alacritty: no tabs. We used 10 windows instead. The per-tab delta is a per-window delta.
 - RSS 1 tab: Ghostty 205916 kB (1 window), Kitty 205432 kB (1 tab), Alacritty 146300 kB (1 window).
-- Throughput: `time cat benchmarks/bigfile.txt`, 3 runs per terminal. Medians in seconds. Runs: Ghostty 0.886 / 1.041 / 0.945. Kitty 0.559 / 0.661 / 0.504. Alacritty 0.994 / 1.021 / 0.913.
+- Throughput: `time cat benchmarks/bigfile.txt`, 3 runs per terminal. Medians in seconds. We launched the command with the terminal's run-a-command flag. We captured `time` output from stderr. Runs: Ghostty 0.886 / 1.041 / 0.945. Kitty 0.559 / 0.661 / 0.504. Alacritty 0.994 / 1.021 / 0.913.
 - Binary size: `/usr/bin/ghostty`, `/usr/bin/kitty`, `/usr/bin/alacritty` with `du -sk`. Note: kitty's binary is a small ELF launcher. Its support files in `/usr/lib/kitty` add 10972 kB.
 - Latency: empty. The owner films it per `latency-protocol.md`.
 

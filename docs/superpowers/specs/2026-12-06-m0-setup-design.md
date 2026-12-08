@@ -165,7 +165,8 @@ Methods:
   used.
 - Throughput: generate one fixed large file (size and content recorded
   in the protocol, identical for all terminals). Run
-  `time cat bigfile` inside each terminal. 10 runs, median.
+  `time cat bigfile` inside each terminal. 3 runs, median (owner
+  decision, 2026-12-08; was 10).
 - Binary size: installed size on disk, per OS.
 - Latency: phone slow-motion video at 240 fps. Film the keyboard and
   the screen. Press one key in a shell. Count frames from key press to

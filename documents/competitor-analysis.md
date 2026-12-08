@@ -116,8 +116,8 @@ experience on Windows 11 [T3].
    look. Warp builds for developers who want AI agents, and its UI and
    pricing follow that goal [W2, W3, W4].
 4. **The shell keeps control of the prompt.** Warp replaces the shell's
-   line editor with its own editor [W2]. poocha's PRD rejected that
-   model: it breaks shell features, and a beginner's skills must
+   line editor with its own editor [W2]. The PRD rejected that model
+   because it breaks shell features. A beginner's skills should also
    transfer to other terminals and to servers over SSH.
 5. **A permissive license.** poocha is MIT OR Apache-2.0. Windows
    Terminal is MIT [T2]. Warp's client is AGPL v3 [W4]. poocha cannot

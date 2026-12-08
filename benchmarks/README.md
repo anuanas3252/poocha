@@ -19,6 +19,9 @@ The owner sets poocha's performance targets from these numbers.
 - Use the OS default shell for the commands inside the terminal.
 - Close all other applications before you measure.
 - Record the version of each terminal in `results.md`. Run `<terminal> --version`.
+- Compare memory and CPU numbers only inside one OS. Linux RSS and
+  Windows private bytes are different metrics. They are not comparable
+  across OSes.
 
 ## Install and remove the terminals on Linux (owner step)
 
@@ -50,7 +53,7 @@ Examples:
 
 - Alacritty: `alacritty -e`
 - Kitty: `kitty` (Kitty runs the first argument as the command)
-- Ghostty: check `ghostty --help`
+- Ghostty: `ghostty -e`
 
 Run it per terminal, for example:
 
@@ -80,6 +83,10 @@ Then it takes 10 samples, 6 s apart.
 Each sample sums the CPU of the process tree.
 The script prints the average.
 Printed key: `idle_cpu_avg_percent <N>`.
+
+Note: `ps %cpu` is a lifetime average for the process.
+A startup CPU spike dilutes into the number.
+Interpret it as "low is good", not as an exact idle value.
 
 ## Memory
 
@@ -122,8 +129,10 @@ The format is:
 - Line pattern: `line NNNNNNNN the quick brown fox jumps over the lazy dog 0123456789`.
   `NNNNNNNN` is the line number with leading zeros. It starts at 00000001.
 - Every 10th line has one space and a fixed color block at the end:
-  `ESC [31mRED ESC [0m` ` ESC [32mGRN ESC [0m` ` ESC [33mYEL ESC [0m` ` ESC [34mBLU ESC [0m`.
-  `ESC` is byte 0x1B.
+  `ESC[31mRED` `ESC[0m ESC[32mGRN` `ESC[0m ESC[33mYEL` `ESC[0m ESC[34mBLU` `ESC[0m`.
+  `ESC` is one byte, 0x1B. The bytes have no space after `ESC`.
+  The spaces between the quoted groups above are display separators only.
+  They are not part of the file bytes.
 - Each line ends with LF (`\n`). Never use CRLF.
 - Write lines until the total size is at least 52428800 bytes.
   Then cut the extra bytes from the end.
@@ -153,6 +162,9 @@ On macOS, pass the `.app` bundle.
   record the median.
 - Memory on Windows: Windows Terminal has tabs. Alacritty has no tabs.
   Use 10 windows for Alacritty. Record this in the notes under the table.
+- `Start-Sleep -Milliseconds 5` has a Windows timer floor of about 15.6 ms.
+  The real sleep can be longer than 5 ms.
+  This affects all Windows terminals equally.
 
 ## Latency
 
@@ -164,6 +176,7 @@ See `latency-protocol.md`.
 - Fill each terminal's row after you run all its metrics.
 - Fill the version column with the `--version` output.
 - Fill the bigfile sha256 row with the hash that `throughput.sh` printed.
+  On Windows, use the hash that `throughput.ps1` printed.
 - Fill the measured-by row with the name of the person who ran the tests.
 - Under each table, record the launch prefixes you used.
   Also record unusual notes, such as "windows instead of tabs".
