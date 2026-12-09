@@ -48,17 +48,17 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **Text shaping:** `harfrust` (it replaces `rustybuzz`, which is archived).
 - **Fonts:** `skrifa` plus a rasterizer on all platforms, so text looks the same on all OSes. `fontique` finds system and fallback fonts. All of this is behind a thin poocha font layer.
 - **Windowing:** `winit` 0.30 behind a thin poocha window layer. Native macOS menu bar. poocha draws all other menus (no GTK).
-- **VT parser and terminal state:** poocha's own parser in Rust (a port of Ghostty's design, MIT, with attribution) and its own grid, scrollback, and modes in the core crate. Tests from M1: unit tests, fuzz tests, `vttest`, and an app test list. Write the plain-text fast path as scalar code first. Add SIMD only after a benchmark. Plan the grid for command blocks from M1 (a spike runs in M1).
+- **VT parser and terminal state:** poocha's own parser in Rust (a port of Ghostty's design, MIT, with attribution) and its own grid, scrollback, and modes in the core crate. M1 tests cover parser cases, deterministic random input, `vttest`, and command blocks. The app test list is M2 work. Write the plain-text fast path as scalar code first. Add SIMD only after a benchmark.
 - **Threads (sync model):** no async runtime on the hot path. Each terminal has a reader thread (blocking reads) and a writer thread. Each window has a render thread. The main thread runs winit. The core crate has no I/O and no threads.
 - **Terminal state ownership (Ghostty model):** each terminal state has one mutex. The reader thread parses while it holds the mutex. The render thread holds it only to copy a snapshot, then draws without it.
 - **Crates:** a Cargo workspace with one crate for each thin layer: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, `poocha-render`, `poocha-config`, `poocha-ui`, and the binary `poocha`, all under `crates/`. Create each crate when its milestone starts. M0 and M1 need only `poocha-core`.
   - Dependency rules: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-window`, and `poocha-config` use no other poocha crate. `poocha-render` uses `poocha-core` and `poocha-font`. `poocha-ui` uses `poocha-config`. Only the binary uses all crates. No crate uses the binary.
   - Not crates: `shell-integration/` (scripts for each shell) and `terminfo/` (the poocha terminfo source).
   - The AI code goes in `poocha-ai`, behind a Cargo feature, so a build can remove it.
-- **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY, a bundled one first (after a license check), then the system one. Build the system ConPTY path first.
+- **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY. Build the system ConPTY path first. Bundle ConPTY only after a license check.
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** release 1 is public after M3. Later features come in groups, based on user feedback (PRD section "Releases"). The PRD section "Build order" sets milestones M0–M3. Features 10, 34, 37, 39, and 44 are rejected.
-- **Next milestone (M0):** Rust toolchain, Cargo workspace with `poocha-core`, CI for all three platforms, license files, a benchmark of other terminals, and the competitor analysis. M1 is the terminal core with no UI.
+- **Current milestone:** M1 is implemented locally. The terminal core has the parser, grid, scrollback, modes, command-block tracking, protocol handlers, terminfo, tests, and vttest harness. M2 is the first window.
 - **Security rule:** never send untrusted text back to the shell in a reply sequence. Example: do not report a window title that a program set.
 - **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
 - **Settings:** a plain text config file and a settings GUI. Syntax: `key = value`, one setting on each line, `#` comments on their own lines, repeated keys for lists.
@@ -73,16 +73,16 @@ Other open items: the performance target numbers (after the M0 benchmark) and re
 
 ## Current state
 
-M0 setup is mostly done. M0 is not done yet. The repo has code, CI, and benchmark files now:
+M0 setup is done except task 7. The repo has the M1 terminal core now:
 
 - The Rust toolchain is installed on this machine (rustup, channel stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If `cargo` is not on PATH, run `source ~/.cargo/env` first.
-- The Cargo workspace exists with `crates/poocha-core`. It is a skeleton lib crate with one unit test.
-- CI runs on GitHub Actions (`.github/workflows/ci.yml`). It is green on Linux, macOS, and Windows.
+- `crates/poocha-core` has the parser, grid, scrollback, modes, command-block tracking, protocol handlers, terminfo, tests, and throughput example. The library has no I/O and no threads.
+- Local M1 checks pass: 70 tests, clippy, the command-block spike, terminfo validation, deterministic random input, and one vttest cursor screen.
+- CI runs on GitHub Actions (`.github/workflows/ci.yml`). The last pushed run is green on Linux, macOS, and Windows. The M1 changes are not pushed yet, so the new three-platform CI result is not known.
 - The benchmark: the Linux runs are done. The numbers are in `benchmarks/results.md`. The owner purged the benchmark packages from this machine after the runs.
 - The competitor analysis is done: `documents/competitor-analysis.md`.
 - Open owner work for M0: the macOS and Windows benchmark runs, all latency videos, and the performance targets in the PRD.
 - Git: the repo has two branches, `main` and `dev`. All work is on `dev`. The current checkout is `dev`.
-- Design specs and implementation plans are in `docs/superpowers/`.
 
 ## Reference projects
 
@@ -99,14 +99,15 @@ They are reference material and not part of this repo. Do not edit them. You can
 ## Commands
 
 ```sh
-cargo build
-cargo run
-cargo test
+cargo build --workspace
+cargo test --workspace
 cargo test <name_substring>          # run matching tests
 cargo test -- --exact path::to::test # run a single test exactly
 cargo test -p poocha-core            # test one crate
-cargo clippy --all-targets
-cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo run --release -p poocha-core --example parser_throughput
+POOCHA_VTTEST=/path/to/vttest cargo test -p poocha-core --test vttest
 ```
 
 The `.gitignore` covers `cargo mutants` output, so mutation testing may be added later. It is not set up yet.

@@ -26,6 +26,14 @@ jobs:
       - name: Cache cargo build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Install vttest on Linux
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y vttest ncurses-bin
+
+      - name: Install vttest on macOS
+        if: matrix.os == 'macos-latest'
+        run: brew install vttest ncurses
+
       - name: Check the format
         run: cargo fmt --all -- --check
 

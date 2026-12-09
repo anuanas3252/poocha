@@ -55,3 +55,21 @@ Notes:
 | measured by |  |  |  |  |  |  |  |  |  |
 
 Notes:
+
+## M1 parser and terminal core
+
+Date: 2026-12-09. Machine: Ubuntu 26.04.1 LTS, AMD Ryzen 7 7445HS.
+
+Command: `cargo run --release -p poocha-core --example parser_throughput`.
+
+| input | size MiB | median ms | throughput MiB/s |
+| --- | ---: | ---: | ---: |
+| plain-text benchmark | 50.00 | 11975 | 4.18 |
+| sequence-heavy benchmark | 8.00 | 2686 | 2.98 |
+
+Notes:
+
+- Five runs per input. The table uses the median.
+- The benchmark feeds 64 KiB chunks through `poocha_core::Terminal`.
+- These numbers are the first scalar baseline. They do not add SIMD.
+- M0 task 7 is still open. The owner has not set the performance targets yet.

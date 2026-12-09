@@ -124,11 +124,11 @@ Cargo.lock                   the committed lockfile
 rust-toolchain.toml          pins the stable toolchain, with clippy and rustfmt
 LICENSE-MIT                  the MIT license text
 LICENSE-APACHE               the Apache-2.0 license text
-crates/poocha-core/          the first crate (a skeleton lib crate)
-benchmarks/                  protocol, scripts, and results for the M0 benchmark
+crates/poocha-core/          parser, terminal state, tests, and throughput example
+benchmarks/                  protocol, scripts, and benchmark results
+terminfo/                    the poocha terminfo source
 .github/workflows/ci.yml     CI for Linux, macOS, and Windows
-documents/                   PRD.md, target-system.md, competitor-analysis.md
-docs/superpowers/            design specs and implementation plans
+documents/                   PRD.md, analyses, and M1 verification notes
 .gitignore                   standard Rust/Cargo ignores, plus cargo mutants output
 ```
 
@@ -138,19 +138,24 @@ milestone starts.
 
 ## Current state
 
-- M0 setup is mostly done. M0 is not done yet. See the open items below.
+- M0 setup is done except task 7. The macOS and Windows benchmark runs,
+  all latency videos, and the performance targets are still owner work.
 - The Rust toolchain is installed on this machine (rustup, channel
   stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If
   `cargo` is not on PATH, run `source ~/.cargo/env` first.
-- The Cargo workspace exists with `crates/poocha-core`. It is a skeleton
-  lib crate with one unit test.
-- CI runs on GitHub Actions. It is green on Linux, macOS, and Windows.
+- The M1 terminal core is implemented in `crates/poocha-core`. It has a
+  VT parser, grid, scrollback, modes, command-block tracking, protocol
+  handlers, and a terminfo entry. The library has no I/O and no threads.
+- The local M1 checks pass: 70 tests, clippy, the command-block spike,
+  terminfo validation, deterministic random input, and one vttest
+  cursor screen.
+- CI runs on GitHub Actions. The last pushed run is green on Linux,
+  macOS, and Windows. The M1 changes are not pushed yet, so the new
+  three-platform CI result is not known.
 - The benchmark: the Linux runs are done. The numbers are in
   `benchmarks/results.md`. The owner purged the benchmark packages from
   this machine after the runs.
 - The competitor analysis is done: `documents/competitor-analysis.md`.
-- Open owner work for M0: the macOS and Windows benchmark runs, all
-  latency videos, and the performance targets in the PRD.
 - Git: the repo has two branches, `main` and `dev`. All work is on
   `dev`. The current checkout is `dev`.
 
@@ -174,42 +179,43 @@ You can read them for design ideas.
 
 Standard Cargo commands work now:
 
-- `cargo build` — compile
-- `cargo run` — run the binary
-- `cargo test` — run tests
-- `cargo clippy --all-targets` — lint
-- `cargo fmt` — format
+- `cargo build --workspace` — compile
+- `cargo test --workspace` — run tests
+- `cargo clippy --all-targets -- -D warnings` — lint
+- `cargo fmt --all -- --check` — check format
+- `cargo run --release -p poocha-core --example parser_throughput` —
+  run the M1 throughput benchmark
+- `POOCHA_VTTEST=/path/to/vttest cargo test -p poocha-core --test vttest` —
+  run the vttest harness
 
 The `.gitignore` covers `cargo mutants` output, so mutation testing may be
 added later. It is not set up yet.
 
 ## Code style guidelines
 
-The skeleton crate exists, so project conventions are small now. They
-grow with the code. Follow standard Rust defaults: rustfmt formatting,
-idiomatic naming (`snake_case` functions/modules, `CamelCase` types), and
-clippy-clean code. Write code comments in Simplified Technical English
-(see "Communication rules").
+Follow standard Rust defaults: rustfmt formatting, idiomatic naming
+(`snake_case` functions/modules, `CamelCase` types), and clippy-clean
+code. Write code comments in Simplified Technical English (see
+"Communication rules"). Keep `poocha-core` free of I/O and threads.
 
 ## Testing instructions
 
-One smoke test exists in `poocha-core`. The PRD test list starts in M1.
-The PRD sets the tests for the terminal core, from M1:
+The M1 test suite has 70 tests. It covers the parser, grid, scrollback,
+modes, command blocks, protocol handlers, terminfo, deterministic random
+input, and one vttest screen.
 
-- Unit tests for each escape sequence.
-- Fuzz tests for the parser. A fuzz test sends random bytes to the parser
-  to find crashes.
-- `vttest` for conformance.
-- An app test list: vim, neovim, tmux, htop, less, fzf, and ssh. This
-  list is the main compatibility test, together with `vttest`.
+The core library has no I/O and no threads. Test code can use I/O. The
+vttest harness uses a Unix-only PTY through the audited `nix` development
+dependency. Windows runs the portable tests only.
 
-The core crate has no I/O and no threads, so M1 tests run with no PTY and
-no window. The rest of the test strategy is not decided.
+The app compatibility list moves to M2: vim, neovim, tmux, htop, less,
+fzf, and ssh.
 
 ## Security considerations
 
-- The workspace exists. It has no dependencies and no secrets handling
-  yet.
+- The library has no runtime dependencies. The vttest test uses `nix` as
+  a Unix-only development dependency. Its license and transitive licenses
+  are MIT or Apache-2.0.
 - Commit `Cargo.lock`, because this is a binary crate.
 - Audit new dependencies before you add them.
 - Never commit credentials.

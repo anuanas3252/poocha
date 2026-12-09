@@ -1,0 +1,108 @@
+use poocha_core::terminal::Terminal;
+
+fn complete_block(terminal: &mut Terminal, output: &str) -> u64 {
+    terminal.feed(b"\x1b]133;A\x07$ ", 0);
+    terminal.feed(b"\x1b]133;B\x07make", 1);
+    terminal.feed(b"\x1b]133;C;cmdline=make\x07\r\n", 10);
+    terminal.feed(output.as_bytes(), 11);
+    terminal.feed(b"\x1b]133;D;2\x07", 30);
+    terminal.blocks().blocks()[0].id
+}
+
+#[test]
+fn creates_block_with_status_and_execution_time() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    let id = complete_block(&mut terminal, "ok\r\nerror\r\n");
+    let block = terminal.blocks().get(id).unwrap();
+    assert_eq!(block.command, "make");
+    assert_eq!(block.start_time_ms, Some(10));
+    assert_eq!(block.run_time_ms, Some(20));
+    assert_eq!(block.exit_status, Some(2));
+}
+
+#[test]
+fn collapse_keeps_the_command_row_visible() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    let id = complete_block(&mut terminal, "one\r\ntwo\r\nthree\r\n");
+    assert!(terminal.blocks_mut().collapse(id, true));
+    let snapshot = terminal.snapshot();
+    assert!(snapshot.rows[0].text().contains("make"));
+    assert!(!snapshot.rows.iter().any(|row| {
+        let text = row.text();
+        text.contains("one") || text.contains("two") || text.contains("three")
+    }));
+}
+
+#[test]
+fn resize_preserves_block_boundaries() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    let id = complete_block(&mut terminal, "abcdefghijklmno\r\n");
+    terminal.resize(6, 10, 100, 60);
+    assert!(
+        terminal
+            .screens()
+            .primary()
+            .cells()
+            .iter()
+            .any(|row| row.block_id == Some(id))
+    );
+    assert!(
+        terminal
+            .screens()
+            .primary()
+            .cells()
+            .iter()
+            .filter(|row| row.block_id == Some(id))
+            .any(|row| row.wrapped)
+    );
+}
+
+#[test]
+fn scrollback_keeps_block_ids() {
+    let mut terminal = Terminal::new(3, 30, 20);
+    let id = complete_block(&mut terminal, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+    assert!(!terminal.scrollback().is_empty());
+    assert!(
+        terminal
+            .scrollback()
+            .rows()
+            .iter()
+            .any(|row| row.block_id == Some(id))
+    );
+}
+
+#[test]
+fn a_new_prompt_interrupts_an_open_block() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    terminal.feed(b"\x1b]133;A\x07$ ", 0);
+    terminal.feed(b"\x1b]133;B\x07make", 1);
+    terminal.feed(b"\x1b]133;C;cmdline=make\x07\r\npartial\r\n", 10);
+    terminal.feed(b"\x1b]133;A\x07$ ", 20);
+    let block = &terminal.blocks().blocks()[0];
+    assert!(block.run_time_ms.is_none());
+    assert!(block.exit_status.is_none());
+}
+
+#[test]
+fn status_without_output_start_is_ignored() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    terminal.feed(b"\x1b]133;A\x07\x1b]133;D;9\x07", 0);
+    let block = &terminal.blocks().blocks()[0];
+    assert!(block.exit_status.is_none());
+    assert!(block.run_time_ms.is_none());
+}
+
+#[test]
+fn alternate_screen_does_not_create_blocks() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    terminal.screens_mut().enter_alternate(true);
+    terminal.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make", 0);
+    assert!(terminal.blocks().blocks().is_empty());
+}
+
+#[test]
+fn output_without_markers_creates_no_blocks() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    terminal.feed(b"$ make\r\nok\r\n", 0);
+    assert!(terminal.blocks().blocks().is_empty());
+}
