@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use nix::errno::Errno;
 use nix::pty::{Winsize, openpty};
 use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::{ForkResult, Pid, execvpe, setsid};
+use nix::unistd::{ForkResult, Pid, execve, setsid};
 
 use crate::{Command, PtySize};
 
@@ -177,7 +177,35 @@ fn child_main(command: &Command, slave: OwnedFd) -> ! {
         envp.retain(|e| !e.to_bytes().starts_with(prefix.as_bytes()));
         envp.push(entry);
     }
-    execvpe(&program, &argv, &envp).unwrap_or_else(|e| fail(e));
+    exec_with_path(&program, &argv, &envp).unwrap_or_else(|e| fail(e));
+}
+
+/// Runs `execve` with a PATH search, like `execvp`. `execvpe` is a
+/// glibc extension and does not exist on macOS. Never returns on
+/// success; returns the last error otherwise.
+fn exec_with_path(
+    program: &CString,
+    argv: &[CString],
+    envp: &[CString],
+) -> Result<std::convert::Infallible, Errno> {
+    let bytes = program.as_bytes();
+    if bytes.contains(&b'/') {
+        return execve(program, argv, envp);
+    }
+    let mut last = Errno::ENOENT;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(std::ffi::OsStr::from_bytes(bytes));
+        let candidate = CString::new(candidate.as_os_str().as_bytes()).unwrap_or_default();
+        match execve(&candidate, argv, envp) {
+            // PATH errors: try the next directory.
+            Err(Errno::ENOENT) | Err(Errno::EACCES) | Err(Errno::ENOEXEC) => {
+                last = Errno::ENOENT;
+            }
+            result => return result,
+        }
+    }
+    Err(last)
 }
 
 fn cstring(value: &OsString) -> CString {
