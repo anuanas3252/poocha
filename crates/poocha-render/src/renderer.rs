@@ -523,9 +523,10 @@ impl Renderer {
         );
 
         // Build vertices and indices. Grow the buffers when needed.
-        let quad_count = quads.len();
-        if quad_count > self.vertex_capacity {
-            let capacity = quad_count.next_power_of_two();
+        // `vertex_capacity` counts vertices (4 per quad).
+        let vertices_needed = quads.len() * 4;
+        if vertices_needed > self.vertex_capacity {
+            let capacity = vertices_needed.next_power_of_two();
             self.vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("vertices"),
                 size: (capacity * size_of::<Vertex>()) as u64,
@@ -534,16 +535,16 @@ impl Renderer {
             });
             self.index_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("indices"),
-                size: (capacity * 6 * size_of::<u16>()) as u64,
+                size: (capacity / 4 * 6 * size_of::<u32>()) as u64,
                 usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             self.vertex_capacity = capacity;
         }
-        let mut vertices = Vec::with_capacity(quad_count * 4);
-        let mut indices = Vec::with_capacity(quad_count * 6);
+        let mut vertices = Vec::with_capacity(quads.len() * 4);
+        let mut indices = Vec::with_capacity(quads.len() * 6);
         for (index, quad) in quads.iter().enumerate() {
-            let base = (index * 4) as u16;
+            let base = (index * 4) as u32;
             let corners = [
                 (quad.x, quad.y),
                 (quad.x + quad.width, quad.y),
@@ -607,7 +608,7 @@ impl Renderer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.grid_bind, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
             }
         }

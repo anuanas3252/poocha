@@ -12,7 +12,7 @@ pub fn config_path() -> PathBuf {
         let base = env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_default();
-        return base.join("poocha").join("config");
+        base.join("poocha").join("config")
     }
     #[cfg(not(windows))]
     {
@@ -35,7 +35,7 @@ pub fn crash_dir() -> PathBuf {
             .or_else(|| env::var_os("APPDATA"))
             .map(PathBuf::from)
             .unwrap_or_default();
-        return base.join("poocha").join("crashes");
+        base.join("poocha").join("crashes")
     }
     #[cfg(not(windows))]
     {
