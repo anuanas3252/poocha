@@ -142,6 +142,34 @@ Create each crate when its milestone starts.
 - `tests/` — integration tests (see "Testing instructions").
 - `examples/parser_throughput.rs` — the M1 throughput benchmark.
 
+How the core works:
+
+- Data flow: the host calls `Terminal::feed(bytes, time_ms)`.
+  `Parser::feed` turns the bytes into `Action` values.
+  `Terminal::handle_action` applies each action to the terminal state.
+- Parser: a table-driven state machine (`parser/table.rs`), ported
+  from Ghostty. `osc.rs`, `dcs.rs`, and `apc.rs` decode the string
+  sequences.
+- Handlers: `terminal/handlers.rs` continues `impl Terminal`. It has
+  the CSI, ESC, SGR, mode, color, and DCS handling. Most new sequence
+  work goes there.
+- Output: `feed` returns `Vec<TerminalEvent>`. The host must write
+  `Reply` bytes back to the PTY. `Damage` means that the screen
+  changed. The other events go to the UI.
+- Time: the caller gives `time_ms`. The core reads no clock. Block
+  start and run times come from this value.
+- Screens: `Screens` holds the primary and alternate grids. Only
+  primary rows that scroll off go to `Scrollback`.
+- Command blocks: OSC 133 `A`, `B`, `C`, and `D` drive `BlockTracker`
+  (`terminal/block.rs`). Each `Row` has a `block_id`, which stays
+  through resize and scrollback. The alternate screen makes no blocks.
+- Snapshot: `Terminal::snapshot()` gives the copy for the render
+  thread. It hides the rows of collapsed blocks, except the command
+  row.
+- Ported files: `parser/mod.rs`, `parser/table.rs`, and
+  `parser/utf8.rs` come from Ghostty. Each has the MIT header and the
+  Ghostty commit. Keep the header when you change these files.
+
 ## Milestones
 
 The PRD section "Build order" sets milestones M0–M3 for release 1.
@@ -188,9 +216,8 @@ documents/                   PRD.md, analyses, and M1 verification notes
 - The local M1 checks pass: 70 tests, clippy, the command-block spike,
   terminfo validation, deterministic random input, and one vttest
   cursor screen.
-- CI runs on GitHub Actions. The last pushed run is green on Linux,
-  macOS, and Windows. The M1 changes are not pushed yet, so the new
-  three-platform CI result is not known.
+- CI runs on GitHub Actions. The M1 changes are pushed to
+  `origin/dev`. Run `gh run list --branch dev` to see the CI result.
 - The benchmark: the Linux runs are done. The numbers are in
   `benchmarks/results.md`. The owner purged the benchmark packages
   from this machine after the runs.
@@ -231,6 +258,14 @@ deterministic random input, and one vttest screen.
 The core library has no I/O and no threads. Test code can use I/O.
 The vttest harness uses a Unix-only PTY through the audited `nix`
 development dependency. Windows runs the portable tests only.
+
+Two tests pass with no check when a tool is missing. A pass does not
+prove that they ran:
+
+- `tests/vttest.rs` runs on Unix only. It needs vttest at
+  `$POOCHA_VTTEST` or on `PATH`. CI sets `POOCHA_VTTEST` on Linux and
+  macOS, so the CI step fails if vttest is missing.
+- `tests/terminfo.rs` needs `tic` and `infocmp`.
 
 The app compatibility list moves to M2: vim, neovim, tmux, htop, less,
 fzf, and ssh.

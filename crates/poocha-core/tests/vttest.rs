@@ -4,6 +4,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStringExt;
 use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, poll};
@@ -25,10 +26,12 @@ fn vttest_path() -> Option<CString> {
     if let Ok(path) = std::env::var("POOCHA_VTTEST") {
         return CString::new(path).ok();
     }
-    let path = "/usr/bin/vttest";
-    std::fs::metadata(path)
-        .is_ok()
-        .then(|| CString::new(path).unwrap())
+    // Search PATH, because Homebrew does not install to /usr/bin.
+    let search = std::env::var_os("PATH")?;
+    std::env::split_paths(&search)
+        .map(|dir| dir.join("vttest"))
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| CString::new(candidate.into_os_string().into_vec()).ok())
 }
 
 fn run_vttest(path: &CString) {
@@ -40,7 +43,8 @@ fn run_vttest(path: &CString) {
             drop(master);
             setsid().expect("start a PTY session");
             unsafe {
-                nix::libc::ioctl(slave_fd, nix::libc::TIOCSCTTY, 0);
+                // The request type is u32 on macOS and c_ulong on Linux.
+                nix::libc::ioctl(slave_fd, nix::libc::TIOCSCTTY as _, 0);
                 nix::libc::dup2(slave_fd, 0);
                 nix::libc::dup2(slave_fd, 1);
                 nix::libc::dup2(slave_fd, 2);

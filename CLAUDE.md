@@ -58,10 +58,22 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY. Build the system ConPTY path first. Bundle ConPTY only after a license check.
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** release 1 is public after M3. Later features come in groups, based on user feedback (PRD section "Releases"). The PRD section "Build order" sets milestones M0–M3. Features 10, 34, 37, 39, and 44 are rejected.
-- **Current milestone:** M1 is implemented locally. The terminal core has the parser, grid, scrollback, modes, command-block tracking, protocol handlers, terminfo, tests, and vttest harness. M2 is the first window.
+- **Current milestone:** M1 is implemented. The terminal core has the parser, grid, scrollback, modes, command-block tracking, protocol handlers, terminfo, tests, and vttest harness. M2 is the first window.
 - **Security rule:** never send untrusted text back to the shell in a reply sequence. Example: do not report a window title that a program set.
 - **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
 - **Settings:** a plain text config file and a settings GUI. Syntax: `key = value`, one setting on each line, `#` comments on their own lines, repeated keys for lists.
+
+## Core architecture (`poocha-core`)
+
+- **Data flow:** the host calls `Terminal::feed(bytes, time_ms)`. `Parser::feed` turns the bytes into `Action` values. `Terminal::handle_action` applies each action to the terminal state.
+- **Parser:** a table-driven state machine (`parser/table.rs`), ported from Ghostty. `osc.rs`, `dcs.rs`, and `apc.rs` decode the string sequences.
+- **Handlers:** `terminal/handlers.rs` continues `impl Terminal`. It has the CSI, ESC, SGR, mode, color, and DCS handling. Most new sequence work goes there.
+- **Output:** `feed` returns `Vec<TerminalEvent>`. The host must write `Reply` bytes back to the PTY. `Damage` means that the screen changed. The other events go to the UI.
+- **Time:** the caller gives `time_ms`. The core reads no clock. Block start and run times come from this value.
+- **Screens:** `Screens` holds the primary and alternate grids. Only primary rows that scroll off go to `Scrollback`.
+- **Command blocks:** OSC 133 `A`, `B`, `C`, and `D` drive `BlockTracker` (`terminal/block.rs`). Each `Row` has a `block_id`, which stays through resize and scrollback. The alternate screen makes no blocks.
+- **Snapshot:** `Terminal::snapshot()` gives the copy for the render thread. It hides the rows of collapsed blocks, except the command row.
+- **Ported files:** `parser/mod.rs`, `parser/table.rs`, and `parser/utf8.rs` come from Ghostty. Each has the MIT header and the Ghostty commit. Keep the header when you change these files.
 
 ## Open decisions
 
@@ -78,7 +90,7 @@ M0 setup is done except task 7. The repo has the M1 terminal core now:
 - The Rust toolchain is installed on this machine (rustup, channel stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If `cargo` is not on PATH, run `source ~/.cargo/env` first.
 - `crates/poocha-core` has the parser, grid, scrollback, modes, command-block tracking, protocol handlers, terminfo, tests, and throughput example. The library has no I/O and no threads.
 - Local M1 checks pass: 70 tests, clippy, the command-block spike, terminfo validation, deterministic random input, and one vttest cursor screen.
-- CI runs on GitHub Actions (`.github/workflows/ci.yml`). The last pushed run is green on Linux, macOS, and Windows. The M1 changes are not pushed yet, so the new three-platform CI result is not known.
+- CI runs on GitHub Actions (`.github/workflows/ci.yml`). The M1 changes are pushed to `origin/dev`. Run `gh run list --branch dev` to see the CI result.
 - The benchmark: the Linux runs are done. The numbers are in `benchmarks/results.md`. The owner purged the benchmark packages from this machine after the runs.
 - The competitor analysis is done: `documents/competitor-analysis.md`.
 - Open owner work for M0: the macOS and Windows benchmark runs, all latency videos, and the performance targets in the PRD.
@@ -104,11 +116,17 @@ cargo test --workspace
 cargo test <name_substring>          # run matching tests
 cargo test -- --exact path::to::test # run a single test exactly
 cargo test -p poocha-core            # test one crate
+cargo test -p poocha-core --test command_blocks  # run one integration test file
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo run --release -p poocha-core --example parser_throughput
 POOCHA_VTTEST=/path/to/vttest cargo test -p poocha-core --test vttest
 ```
+
+Two tests pass with no check when a tool is missing. A pass does not prove that they ran:
+
+- `tests/vttest.rs` runs on Unix only. It needs vttest at `$POOCHA_VTTEST` or on `PATH`. CI sets `POOCHA_VTTEST` on Linux and macOS, so the CI step fails if vttest is missing.
+- `tests/terminfo.rs` needs `tic` and `infocmp`.
 
 The `.gitignore` covers `cargo mutants` output, so mutation testing may be added later. It is not set up yet.
 

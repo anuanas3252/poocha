@@ -34,6 +34,12 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: brew install vttest ncurses
 
+      - name: Give the vttest path to the tests
+        if: matrix.os != 'windows-latest'
+        run: |
+          vttest_path="$(command -v vttest)"
+          echo "POOCHA_VTTEST=$vttest_path" >> "$GITHUB_ENV"
+
       - name: Check the format
         run: cargo fmt --all -- --check
 
