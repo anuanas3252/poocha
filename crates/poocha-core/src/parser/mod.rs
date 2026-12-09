@@ -13,7 +13,9 @@ pub mod utf8;
 
 pub use apc::{ApcCommand, ApcHandler};
 pub use dcs::{DcsCommand, DcsHandler};
-pub use osc::{Hyperlink, OscCommand, OscParser, SemanticAction, SemanticPrompt, Terminator};
+pub use osc::{
+    ClipboardData, Hyperlink, OscCommand, OscParser, SemanticAction, SemanticPrompt, Terminator,
+};
 pub use utf8::Utf8Decoder;
 
 pub const MAX_INTERMEDIATE: usize = 4;

@@ -1,3 +1,5 @@
+use super::mouse::MouseTracking;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Modes {
     pub application_cursor: bool,
@@ -6,7 +8,8 @@ pub struct Modes {
     pub focus_events: bool,
     pub in_band_resize: bool,
     pub insert: bool,
-    pub mouse_tracking: bool,
+    pub mouse_tracking: MouseTracking,
+    pub mouse_sgr: bool,
     pub origin: bool,
     pub synchronized_output: bool,
     pub visibility_reports: bool,

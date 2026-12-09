@@ -563,6 +563,10 @@ scrolling and output fast.
   - Open (2026-12-04): this requirement existed for feature 34. The
     owner rejected feature 34. Decide at the renderer design (M2) if
     poocha still needs render-to-texture.
+  - Decided (2026-12-10): poocha keeps render-to-texture. The M2
+    renderer draws the grid into an off-screen texture and blits it to
+    the surface. It costs little and keeps the post-processing slot
+    open.
 - Anti-aliasing: grayscale only in release 1. No subpixel (LCD)
   anti-aliasing. Reason: most new screens are high resolution. Subpixel
   anti-aliasing also causes color fringes and problems with transparent
@@ -1274,8 +1278,8 @@ each milestone take longer. The owner accepts this.
 - Images: Sixel and the Kitty graphics protocol are not in release 1.
   One of them is a release 2 candidate. Neither reference project
   supports Sixel.
-- Render-to-texture: its reason (feature 34) is rejected. Decide in M2
-  if poocha still needs it.
+- Render-to-texture: its reason (feature 34) is rejected. The owner
+  decided in M2 (2026-12-10): poocha keeps render-to-texture.
 - Signing: release 1 needs paid signing accounts or certificates for
   macOS and Windows.
 - License files: the copyright holder name for the license files is

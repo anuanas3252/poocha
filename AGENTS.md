@@ -194,10 +194,17 @@ rust-toolchain.toml          pins the stable toolchain, with clippy and rustfmt
 LICENSE-MIT                  the MIT license text
 LICENSE-APACHE               the Apache-2.0 license text
 crates/poocha-core/          parser, terminal state, tests, and throughput example
+crates/poocha-pty/           the PTY layer (nix on Unix, ConPTY on Windows)
+crates/poocha-font/          fonts: skrifa, harfrust, zeno, the embedded font
+crates/poocha-render/        the wgpu renderer: atlas, quads, off-screen pass
+crates/poocha-window/        the winit layer: window, key and mouse encoding
+crates/poocha-ui/            the egui UI: overlays, dialogs, IME preedit
+crates/poocha-config/        the config file layer (basic M2 config)
+crates/poocha/               the binary: wires all crates, threads, crash hook
 benchmarks/                  protocol, scripts, and benchmark results
 terminfo/                    the poocha terminfo source
 .github/workflows/ci.yml     CI for Linux, macOS, and Windows
-documents/                   PRD.md, analyses, and M1 verification notes
+documents/                   PRD.md, analyses, M1 notes, M2 spike results
 .gitignore                   standard Rust/Cargo ignores, plus cargo mutants output
 ```
 
@@ -206,6 +213,21 @@ documents/                   PRD.md, analyses, and M1 verification notes
 - M0 setup is done except task 7. The macOS and Windows benchmark
   runs, all latency videos, and the performance targets are still
   owner work.
+- M2 is done on Linux. The binary opens a window, runs the shell, and
+  renders text. The Windows build compiles
+  (`cargo check --target x86_64-pc-windows-msvc`). macOS and Windows
+  manual runs are still open.
+- The M2 crates: `poocha-config`, `poocha-pty`, `poocha-font`,
+  `poocha-render`, `poocha-window`, `poocha-ui`, and the binary
+  `poocha`. poocha-core got mouse modes (1000/1002/1003, SGR 1006)
+  and OSC 52.
+- M2 decisions: zeno is the rasterizer (spike passed). The owner
+  decided to keep render-to-texture. egui cannot use the poocha font
+  layer; it draws UI text with its own font stack. Details are in
+  `documents/m2-spikes.md`.
+- Known deviation: M2 renders on the main thread, not on a render
+  thread per window as the PRD sync model says. See
+  `documents/m2-spikes.md` for the follow-up.
 - The Rust toolchain is installed on this machine (rustup, channel
   stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If
   `cargo` is not on PATH, run `source ~/.cargo/env` first.
@@ -213,11 +235,11 @@ documents/                   PRD.md, analyses, and M1 verification notes
   a VT parser, grid, scrollback, modes, command-block tracking,
   protocol handlers, and a terminfo entry. The library has no I/O and
   no threads.
-- The local M1 checks pass: 70 tests, clippy, the command-block spike,
-  terminfo validation, deterministic random input, and one vttest
-  cursor screen.
-- CI runs on GitHub Actions. The M1 changes are pushed to
-  `origin/dev`. Run `gh run list --branch dev` to see the CI result.
+- The local checks pass: the full workspace test suite, clippy, and
+  rustfmt. The terminfo entry is installed locally
+  (`tic -x terminfo/poocha`).
+- CI runs on GitHub Actions. Run `gh run list --branch dev` to see the
+  CI result.
 - The benchmark: the Linux runs are done. The numbers are in
   `benchmarks/results.md`. The owner purged the benchmark packages
   from this machine after the runs.
@@ -230,9 +252,12 @@ documents/                   PRD.md, analyses, and M1 verification notes
 Standard Cargo commands work now:
 
 - `cargo build --workspace` — compile
-- `cargo test --workspace` — run tests (70 tests)
+- `cargo test --workspace` — run tests
 - `cargo clippy --all-targets -- -D warnings` — lint
 - `cargo fmt --all -- --check` — check format
+- `cargo run` — run the terminal window
+- `cargo check --workspace --target x86_64-pc-windows-msvc` — check the
+  Windows build locally
 - `cargo run --release -p poocha-core --example parser_throughput` —
   run the M1 throughput benchmark
 - `POOCHA_VTTEST=/path/to/vttest cargo test -p poocha-core --test vttest` —

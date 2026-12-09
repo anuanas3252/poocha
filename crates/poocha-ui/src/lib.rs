@@ -1,0 +1,21 @@
+//! poocha-ui: the egui UI (overlays, dialogs, settings).
+//!
+//! egui draws all UI that is not the terminal grid: the config error
+//! overlay (feature 28), the OSC 52 consent dialog, and the IME
+//! preedit display. All user-visible text goes through `text`
+//! (feature 29).
+//!
+//! Spike result: egui shapes and rasterizes text with its own font
+//! stack (its own copy of harfrust). It cannot use the poocha-font
+//! layer. This is fine: the terminal grid uses poocha-render, and
+//! egui only draws the UI on top. See `documents/m2-spikes.md`.
+
+mod egui_layer;
+mod overlay;
+pub mod text;
+
+pub use egui_layer::{EguiLayer, PaintContext};
+pub use overlay::{ClipboardConsent, ConsentAnswer, Overlay};
+
+// Re-exports for the binary, so only poocha-ui depends on egui.
+pub use egui::Context;

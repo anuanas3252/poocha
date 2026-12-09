@@ -3,7 +3,7 @@ use crate::parser::{Csi, DcsCommand, Esc};
 use super::keyboard::KeyboardSetMode;
 use super::screen::ScreenKind;
 use super::style::{Color, Underline};
-use super::{Style, Terminal, TerminalEvent};
+use super::{MouseTracking, Style, Terminal, TerminalEvent};
 
 impl Terminal {
     pub(crate) fn handle_csi(&mut self, csi: Csi, events: &mut Vec<TerminalEvent>) -> bool {
@@ -434,8 +434,19 @@ impl Terminal {
                     self.screens.leave_alternate();
                 }
             }
-            1000..=1003 => self.modes.mouse_tracking = value,
+            1000..=1003 => {
+                self.modes.mouse_tracking = if !value {
+                    MouseTracking::Off
+                } else {
+                    match mode {
+                        1000 => MouseTracking::Normal,
+                        1002 => MouseTracking::ButtonEvent,
+                        _ => MouseTracking::AnyEvent,
+                    }
+                };
+            }
             1004 => self.modes.focus_events = value,
+            1006 => self.modes.mouse_sgr = value,
             1048 => {
                 if value {
                     self.screens.active_mut().save_cursor();

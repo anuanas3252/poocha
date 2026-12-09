@@ -6,6 +6,7 @@ pub mod grid;
 mod handlers;
 pub mod keyboard;
 pub mod modes;
+pub mod mouse;
 pub mod screen;
 pub mod scrollback;
 pub mod style;
@@ -15,11 +16,12 @@ pub use cell::{Cell, CellWidth, Row};
 pub use grid::{Cursor, Grid, PrintOptions};
 pub use keyboard::{KeyboardSetMode, KittyKeyboard};
 pub use modes::Modes;
+pub use mouse::{Mods, MouseButton, MouseEventKind, MouseTracking};
 pub use screen::{ScreenKind, Screens};
 pub use scrollback::Scrollback;
 pub use style::{Color, Style, Underline};
 
-use crate::parser::osc::{percent_decode, semantic_option};
+use crate::parser::osc::{ClipboardData, percent_decode, semantic_option};
 use crate::parser::{
     Action, ApcHandler, DcsHandler, Hyperlink, OscCommand, Parser, SemanticAction, SemanticPrompt,
 };
@@ -39,8 +41,22 @@ pub enum TerminalEvent {
     Bell,
     Title(String),
     WorkingDirectory(String),
-    Progress { state: i32, value: i32 },
+    Progress {
+        state: i32,
+        value: i32,
+    },
     PointerShape(Option<String>),
+    /// OSC 52 set: the program wants to set the clipboard. `data` is
+    /// base64. The host decodes it and sets the clipboard.
+    ClipboardSet {
+        target: String,
+        data: String,
+    },
+    /// OSC 52 query: the program asks for the clipboard. The host must
+    /// get user consent before it replies (feature 13).
+    ClipboardQuery {
+        target: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -211,6 +227,35 @@ impl Terminal {
         &mut self.blocks
     }
 
+    /// Encodes one mouse event for the program. `col` and `row` are
+    /// 1-based cell positions. Returns the bytes to write to the PTY,
+    /// or `None` when the mode does not report this event.
+    pub fn mouse_event(
+        &self,
+        kind: MouseEventKind,
+        button: MouseButton,
+        col: usize,
+        row: usize,
+        mods: Mods,
+    ) -> Option<Vec<u8>> {
+        mouse::encode(
+            self.modes.mouse_tracking,
+            self.modes.mouse_sgr,
+            kind,
+            button,
+            col,
+            row,
+            mods,
+        )
+    }
+
+    /// Builds the OSC 52 reply for a clipboard query. Call this only
+    /// after the user gave consent (feature 13). `data` is the
+    /// base64-encoded clipboard text.
+    pub fn clipboard_reply(target: &str, data: &str) -> Vec<u8> {
+        format!("\x1b]52;{target};{data}\x1b\\").into_bytes()
+    }
+
     pub fn feed(&mut self, bytes: &[u8], time_ms: u64) -> Vec<TerminalEvent> {
         let actions = self.parser.feed(bytes);
         let mut events = Vec::new();
@@ -308,6 +353,20 @@ impl Terminal {
             OscCommand::PointerShape(shape) => {
                 events.push(TerminalEvent::PointerShape(shape));
                 true
+            }
+            OscCommand::Clipboard { target, data } => {
+                match data {
+                    ClipboardData::Set(value) => {
+                        events.push(TerminalEvent::ClipboardSet {
+                            target,
+                            data: value,
+                        });
+                    }
+                    ClipboardData::Query => {
+                        events.push(TerminalEvent::ClipboardQuery { target });
+                    }
+                }
+                false
             }
             OscCommand::SemanticPrompt(prompt) => {
                 self.handle_semantic_prompt(&prompt, time_ms);

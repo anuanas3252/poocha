@@ -15,6 +15,7 @@ pub enum OscCommand {
     Hyperlink(Hyperlink),
     Progress { state: i32, value: i32 },
     PointerShape(Option<String>),
+    Clipboard { target: String, data: ClipboardData },
     SemanticPrompt(SemanticPrompt),
     Color { number: u16, payload: String },
     KittyColor(String),
@@ -25,6 +26,13 @@ pub enum OscCommand {
 pub struct Hyperlink {
     pub id: Option<String>,
     pub uri: Option<String>,
+}
+
+/// The payload of an OSC 52 command. `Set` holds the base64 data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClipboardData {
+    Set(String),
+    Query,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,6 +114,17 @@ fn parse(data: &[u8]) -> Option<OscCommand> {
             .checked_add(u16::from(byte - b'0'))?;
     }
 
+    // OSC 52 has the form "52 ; target ; data". Split its payload
+    // before the main match.
+    let (target, data) = if number == 52 {
+        match payload.iter().position(|&byte| byte == b';') {
+            Some(index) => (&payload[..index], &payload[index + 1..]),
+            None => (payload, &[][..]),
+        }
+    } else {
+        (&[][..], &[][..])
+    };
+
     match number {
         0..=2 => Some(OscCommand::ChangeTitle(text(payload))),
         7 => Some(OscCommand::WorkingDirectory(text(payload))),
@@ -117,6 +136,14 @@ fn parse(data: &[u8]) -> Option<OscCommand> {
         } else {
             Some(text(payload))
         })),
+        52 => Some(OscCommand::Clipboard {
+            target: text(target),
+            data: if data == b"?" {
+                ClipboardData::Query
+            } else {
+                ClipboardData::Set(text(data))
+            },
+        }),
         133 => parse_semantic_prompt(payload),
         4 | 5 | 10..=19 | 104 | 105 | 110..=119 => Some(OscCommand::Color {
             number,

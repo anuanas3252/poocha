@@ -1,0 +1,189 @@
+//! The Unix PTY, with `nix` for the system calls.
+
+use std::ffi::{CString, OsString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+
+use nix::errno::Errno;
+use nix::pty::{Winsize, openpty};
+use nix::sys::wait::{WaitStatus, waitpid};
+use nix::unistd::{ForkResult, Pid, execvpe, setsid};
+
+use crate::{Command, PtySize};
+
+/// A Unix PTY with a child process.
+pub struct Pty {
+    master: File,
+    child: Pid,
+}
+
+impl Pty {
+    /// Opens a PTY and runs the command in it. The PTY gets `TERM` and
+    /// `COLORTERM` in its environment.
+    pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+        let winsize = Winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: size.width_px,
+            ws_ypixel: size.height_px,
+        };
+        let pty = openpty(Some(&winsize), None).map_err(to_io)?;
+        // SAFETY: fork is safe to call here. The child only runs
+        // async-signal-safe calls before exec.
+        match unsafe { nix::unistd::fork() }.map_err(to_io)? {
+            ForkResult::Parent { child } => {
+                drop(pty.slave);
+                Ok(Pty {
+                    master: File::from(pty.master),
+                    child,
+                })
+            }
+            ForkResult::Child => {
+                child_main(command, pty.slave);
+            }
+        }
+    }
+
+    /// A second handle for the PTY. Use one handle for the reader
+    /// thread and one for the writer thread.
+    pub fn try_clone(&self) -> io::Result<File> {
+        self.master.try_clone()
+    }
+
+    /// Changes the PTY size. The child gets `SIGWINCH`.
+    pub fn resize(&self, size: PtySize) -> io::Result<()> {
+        let winsize = Winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: size.width_px,
+            ws_ypixel: size.height_px,
+        };
+        // SAFETY: the fd is valid and winsize points to a valid struct.
+        unsafe { nix::libc::ioctl(self.master.as_raw_fd(), nix::libc::TIOCSWINSZ, &winsize) };
+        Ok(())
+    }
+
+    /// The raw child process id.
+    pub fn child_pid(&self) -> i32 {
+        self.child.as_raw()
+    }
+
+    /// Waits for the child to exit. Returns the exit code, or -1 when
+    /// a signal stopped the child.
+    pub fn wait(&self) -> io::Result<i32> {
+        loop {
+            match waitpid(self.child, None) {
+                Ok(WaitStatus::Exited(_, code)) => return Ok(code),
+                Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(-(signal as i32)),
+                Ok(_) => continue,
+                Err(Errno::EINTR) => continue,
+                Err(e) => return Err(to_io(e)),
+            }
+        }
+    }
+
+    /// Sends a signal to the child's process group.
+    pub fn signal_group(&self, signal: nix::sys::signal::Signal) -> io::Result<()> {
+        nix::sys::signal::kill(Pid::from_raw(-self.child.as_raw()), signal).map_err(to_io)
+    }
+}
+
+impl Read for Pty {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.master.read(buf)
+    }
+}
+
+impl Write for Pty {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.master.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.master.flush()
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // Close the master first (the File drop does this). Then the
+        // child gets SIGHUP. Reap the child so it does not become a
+        // zombie when it exits.
+        let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGHUP);
+        let _ = waitpid(self.child, None);
+    }
+}
+
+/// Runs in the child process after fork. Never returns: it execs the
+/// command, or exits on error.
+fn child_main(command: &Command, slave: OwnedFd) -> ! {
+    let fail = |_: Errno| -> ! {
+        // No allocation-free way to report the error. Exit code 127 is
+        // the shell convention for "command not found".
+        // SAFETY: _exit is always safe.
+        unsafe { nix::libc::_exit(127) }
+    };
+    setsid().unwrap_or_else(|e| fail(e));
+    // Make the slave the controlling terminal.
+    // SAFETY: the fd is valid. The ioctl has no memory access.
+    unsafe {
+        nix::libc::ioctl(slave.as_raw_fd(), nix::libc::TIOCSCTTY as _, 0);
+    }
+    let raw: RawFd = slave.as_raw_fd();
+    // SAFETY: both fds are valid. dup2 is async-signal-safe.
+    unsafe {
+        if nix::libc::dup2(raw, 0) < 0 || nix::libc::dup2(raw, 1) < 0 || nix::libc::dup2(raw, 2) < 0
+        {
+            fail(Errno::last());
+        }
+    }
+    if raw > 2 {
+        nix::unistd::close(slave).unwrap_or_else(|e| fail(e));
+    }
+    if let Some(cwd) = &command.cwd {
+        let path = CString::new(cwd.as_os_str().as_bytes()).unwrap_or_default();
+        // SAFETY: the path is a valid C string.
+        if unsafe { nix::libc::chdir(path.as_ptr()) } != 0 {
+            fail(Errno::ENOENT);
+        }
+    }
+    let program = cstring(&command.program);
+    let mut argv = Vec::with_capacity(command.args.len() + 1);
+    argv.push(program.clone());
+    for arg in &command.args {
+        argv.push(cstring(arg));
+    }
+    let mut envp: Vec<CString> = std::env::vars_os()
+        .map(|(key, value)| {
+            let mut bytes = key.as_bytes().to_vec();
+            bytes.push(b'=');
+            bytes.extend_from_slice(value.as_bytes());
+            CString::new(bytes).unwrap_or_default()
+        })
+        .collect();
+    // The command's own variables override the inherited ones, and
+    // TERM/COLORTERM describe poocha.
+    let mut extra = command.env.clone();
+    extra.push((OsString::from("TERM"), OsString::from("poocha")));
+    extra.push((OsString::from("COLORTERM"), OsString::from("truecolor")));
+    for (key, value) in &extra {
+        let mut bytes = key.as_bytes().to_vec();
+        bytes.push(b'=');
+        bytes.extend_from_slice(value.as_bytes());
+        let entry = CString::new(bytes).unwrap_or_default();
+        let prefix = format!("{}=", key.to_string_lossy());
+        envp.retain(|e| !e.to_bytes().starts_with(prefix.as_bytes()));
+        envp.push(entry);
+    }
+    execvpe(&program, &argv, &envp).unwrap_or_else(|e| fail(e));
+}
+
+fn cstring(value: &OsString) -> CString {
+    CString::new(value.as_bytes()).unwrap_or_default()
+}
+
+fn to_io(error: Errno) -> io::Error {
+    io::Error::from_raw_os_error(error as i32)
+}
