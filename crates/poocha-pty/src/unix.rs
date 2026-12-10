@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use nix::errno::Errno;
 use nix::pty::{Winsize, openpty};
 use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::{ForkResult, Pid, execve, setsid};
+use nix::unistd::{ForkResult, Pid, setsid};
 
 use crate::{Command, PtySize};
 
@@ -133,11 +133,18 @@ impl Drop for Pty {
 
 /// All data the child process needs, built before fork.
 struct ExecPlan {
-    argv: Vec<CString>,
-    envp: Vec<CString>,
+    /// Owns the argument strings. The raw pointers in `argv_raw` point
+    /// into these. Never read directly: keep-alive only.
+    _argv: Vec<CString>,
+    /// Owns the environment strings. Keep-alive for `envp_raw`.
+    _envp: Vec<CString>,
     /// Candidate program paths for the PATH search. One entry when the
     /// program has a slash.
     candidates: Vec<CString>,
+    /// Raw argv and envp for libc::execve, with null terminators. The
+    /// child uses these directly, so it never allocates after fork.
+    argv_raw: Vec<*const nix::libc::c_char>,
+    envp_raw: Vec<*const nix::libc::c_char>,
     cwd: Option<CString>,
 }
 
@@ -186,10 +193,24 @@ impl ExecPlan {
             .cwd
             .as_ref()
             .map(|cwd| CString::new(cwd.as_os_str().as_bytes()).unwrap_or_default());
+        // Build the raw pointer arrays last. The CString vectors must
+        // not change after this, or the pointers become stale.
+        let argv_raw = argv
+            .iter()
+            .map(|arg| arg.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        let envp_raw = envp
+            .iter()
+            .map(|entry| entry.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
         ExecPlan {
-            argv,
-            envp,
+            _argv: argv,
+            _envp: envp,
             candidates,
+            argv_raw,
+            envp_raw,
             cwd,
         }
     }
@@ -229,12 +250,20 @@ fn child_main(exec: &ExecPlan, slave: OwnedFd) -> ! {
         }
     }
     for candidate in &exec.candidates {
-        match execve(candidate, &exec.argv, &exec.envp) {
+        // SAFETY: the pointer arrays are null-terminated and point to
+        // valid C strings. libc::execve does not allocate.
+        unsafe {
+            nix::libc::execve(
+                candidate.as_ptr(),
+                exec.argv_raw.as_ptr(),
+                exec.envp_raw.as_ptr(),
+            );
+        }
+        match Errno::last() {
             // PATH errors: try the next directory.
-            Err(Errno::ENOENT) | Err(Errno::EACCES) | Err(Errno::ENOEXEC) => {}
+            Errno::ENOENT | Errno::EACCES | Errno::ENOEXEC => {}
             // Other errors: exec is not possible. Exit.
-            Err(other) => fail(other),
-            Ok(done) => match done {},
+            other => fail(other),
         }
     }
     fail(Errno::ENOENT);
