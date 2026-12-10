@@ -1,7 +1,11 @@
 //! The application state and the winit event handling.
+//!
+//! The app owns a map of windows. Each window owns a tab strip. Each
+//! tab owns a split tree of panes. Each pane owns one terminal, one
+//! PTY, and the PTY threads (see `pane.rs`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -9,61 +13,236 @@ use poocha_config::{Config, ConfigError, load};
 use poocha_core::terminal::{
     Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, Terminal, TerminalEvent,
 };
-use poocha_render::{FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
+use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
 use poocha_ui::{ClipboardConsent, ConsentAnswer, EguiLayer, Overlay, PaintContext};
 use poocha_window::winit::application::ApplicationHandler;
 use poocha_window::winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
-use poocha_window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use poocha_window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use poocha_window::winit::window::WindowId;
-use poocha_window::{Mods as WinMods, MouseButtonKind, encode_key, mouse_button};
-use poocha_window::{Window, WindowConfig, event_loop};
+use poocha_window::{Mods as WinMods, MouseButtonKind, Window, WindowConfig, event_loop};
+use poocha_window::{encode_key, mouse_button};
 
 use crate::base64;
+use crate::layout::{CellRect, PaneId};
+use crate::pane::{self, Pane};
 use crate::paths;
+use crate::tabs::TabStrip;
 
 /// Events that other threads send to the main thread.
 pub enum PoochaEvent {
     /// The terminal content changed; redraw the window.
-    Redraw,
+    Redraw { window: WindowId },
     /// The program set the window title (OSC 0/2).
-    Title(String),
+    Title {
+        window: WindowId,
+        pane: PaneId,
+        title: String,
+    },
     /// OSC 52 set: the program set the clipboard.
     ClipboardSet { data: String },
     /// OSC 52 query: the program asks for the clipboard. Needs user
     /// consent (feature 13).
-    ClipboardQuery { target: String },
-    /// The child process ended.
-    ChildExited,
+    ClipboardQuery { window: WindowId, target: String },
+    /// The child process of the pane ended.
+    ChildExited { window: WindowId, pane: PaneId },
+    /// The shell reported its working directory (OSC 7).
+    WorkingDirectory {
+        window: WindowId,
+        pane: PaneId,
+        path: String,
+    },
 }
 
 /// The whole application state.
 pub struct App {
     event_loop: Option<EventLoop<PoochaEvent>>,
-    proxy: poocha_window::winit::event_loop::EventLoopProxy<PoochaEvent>,
+    proxy: EventLoopProxy<PoochaEvent>,
     config_path: PathBuf,
     config_mtime: Option<SystemTime>,
-    overlay: Overlay,
-    consent_target: Option<String>,
     start: Instant,
     last_config_check: Instant,
-    window: Option<Window>,
-    state: Option<WindowState>,
+    windows: HashMap<WindowId, WindowEntry>,
     flags: Vec<(String, String)>,
 }
 
-/// The state that belongs to the window.
-struct WindowState {
-    terminal: Arc<Mutex<Terminal>>,
-    writer_tx: Sender<Vec<u8>>,
+/// The state that belongs to one window.
+struct WindowEntry {
+    window: Window,
     renderer: Renderer,
-    frame: FrameBuilder,
     egui: EguiLayer,
-    pty: poocha_pty::Pty,
+    overlay: Overlay,
+    /// The window's shared frame builder. Each pane holds a clone
+    /// from `share()`. Only this builder feeds `upload_atlas`.
+    frame: FrameBuilder,
     theme: Theme,
     clear: wgpu::Color,
     mods: WinMods,
     cursor_pos: (f64, f64),
     pressed: Option<CoreMouseButton>,
+    /// The OSC 52 target that waits for user consent.
+    consent_target: Option<String>,
+    tabs: TabStrip,
+    panes: HashMap<PaneId, Pane>,
+}
+
+impl WindowEntry {
+    /// Returns the focused pane of the active tab, or `None` when the
+    /// pane is not in the map.
+    fn focused_pane(&self) -> Option<&Pane> {
+        let focused = self.tabs.active().tree.focus();
+        self.panes.get(&focused)
+    }
+
+    /// Changes the font size of the window builder and of every pane
+    /// builder. The builders share one atlas; each `set_size` call
+    /// resets it, so the last fresh atlas wins.
+    fn set_font_size(&mut self, size_px: f32) {
+        self.frame.set_size(size_px);
+        for pane in self.panes.values_mut() {
+            pane.frame.set_size(size_px);
+        }
+    }
+
+    /// Resizes every pane of every tab to its rect in the layout.
+    fn resize_panes(&self, width: u32, height: u32) {
+        let metrics = self.frame.metrics();
+        let tab_bar = tab_bar_height(self);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        for tab in self.tabs.tabs() {
+            for (pane_id, rect) in tab.tree.layout(cols, rows) {
+                if let Some(pane) = self.panes.get(&pane_id) {
+                    resize_pane(pane, &metrics, rect);
+                }
+            }
+        }
+    }
+
+    /// Sends a mouse event at the cursor cell to the writer thread of
+    /// the focused pane. The coordinates are pane-local.
+    fn send_mouse(&self, kind: MouseEventKind, button: CoreMouseButton, mods: CoreMods) {
+        let metrics = self.frame.metrics();
+        let (width, height) = self.renderer.size();
+        let tab_bar = tab_bar_height(self);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let tree = &self.tabs.active().tree;
+        let focused = tree.focus();
+        let layout = tree.layout(cols, rows);
+        let Some((_, rect)) = layout.iter().find(|(pane, _)| *pane == focused) else {
+            return;
+        };
+        let origin_x = rect.x as f32 * metrics.cell_width;
+        let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
+        let Some(pane) = self.panes.get(&focused) else {
+            return;
+        };
+        let col =
+            ((self.cursor_pos.0 as f32 - origin_x).max(0.0) / metrics.cell_width) as usize + 1;
+        let row =
+            ((self.cursor_pos.1 as f32 - origin_y).max(0.0) / metrics.cell_height) as usize + 1;
+        let terminal = pane.terminal.lock().expect("terminal mutex");
+        let size = terminal.size();
+        let col = col.clamp(1, size.cols);
+        let row = row.clamp(1, size.rows);
+        if let Some(bytes) = terminal.mouse_event(kind, button, col, row, mods) {
+            let _ = pane.writer_tx.send(bytes);
+        }
+    }
+
+    /// Draws one frame: the panes of the active tab, then the egui
+    /// overlay on top.
+    fn render_frame(&mut self) {
+        let metrics = self.frame.metrics();
+        let (width, height) = self.renderer.size();
+        let tab_bar = tab_bar_height(self);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let tree = &self.tabs.active().tree;
+        let focused = tree.focus();
+        let layout = tree.layout(cols, rows);
+
+        let mut quads = Vec::new();
+        let mut ime_area = None;
+        for (pane_id, rect) in &layout {
+            let Some(pane) = self.panes.get_mut(pane_id) else {
+                continue;
+            };
+            let snapshot = pane.terminal.lock().expect("terminal mutex").snapshot();
+            let origin = (
+                rect.x as f32 * metrics.cell_width,
+                tab_bar + rect.y as f32 * metrics.cell_height,
+            );
+            if *pane_id == focused {
+                ime_area = Some((origin, snapshot.cursor.col, snapshot.cursor.row));
+            }
+            quads.extend(
+                pane.frame
+                    .build(&snapshot, &self.theme, *pane_id == focused, origin),
+            );
+        }
+
+        // One upload path: only the window's main builder feeds the
+        // renderer, once per frame, before the render pass.
+        let uploads = self.frame.atlas_mut().take_uploads();
+        self.renderer.upload_atlas(&uploads);
+
+        // The IME preedit window follows the cursor (feature 24).
+        if let Some((origin, col, row)) = ime_area {
+            self.window.set_ime_cursor_area(
+                origin.0 + col as f32 * metrics.cell_width,
+                origin.1 + row as f32 * metrics.cell_height,
+                metrics.cell_width.max(1.0) as u32,
+                metrics.cell_height.max(1.0) as u32,
+            );
+        }
+
+        let consent = if self.overlay.is_visible() {
+            let (width, height) = self.renderer.size();
+            let raw = self.window.raw();
+            let consent = self.egui.run(
+                raw.as_ref(),
+                self.renderer.device(),
+                self.renderer.queue(),
+                width,
+                height,
+                |ctx| self.overlay.show(ctx),
+            );
+            let egui = &mut self.egui;
+            let mut paint = |context: &mut poocha_render::OverlayContext<'_>| {
+                let mut paint = PaintContext {
+                    device: context.device,
+                    queue: context.queue,
+                    encoder: context.encoder,
+                    view: context.view,
+                    width_px: context.width_px,
+                    height_px: context.height_px,
+                };
+                egui.paint(&mut paint);
+            };
+            self.renderer.render(&quads, self.clear, Some(&mut paint));
+            consent
+        } else {
+            self.renderer.render(&quads, self.clear, None);
+            ConsentAnswer::None
+        };
+
+        if consent != ConsentAnswer::None
+            && let Some(target) = self.consent_target.take()
+            && let Some(pane) = self.focused_pane()
+        {
+            let writer = pane.writer_tx.clone();
+            let data = match consent {
+                ConsentAnswer::Allow => {
+                    let text = arboard::Clipboard::new()
+                        .ok()
+                        .and_then(|mut board| board.get_text().ok())
+                        .unwrap_or_default();
+                    base64::encode(text.as_bytes())
+                }
+                // A deny sends an empty reply (feature 13).
+                _ => String::new(),
+            };
+            let _ = writer.send(Terminal::clipboard_reply(&target, &data));
+        }
+    }
 }
 
 impl App {
@@ -77,12 +256,9 @@ impl App {
             proxy,
             config_path: paths::config_path(),
             config_mtime: None,
-            overlay: Overlay::default(),
-            consent_target: None,
             start: Instant::now(),
             last_config_check: Instant::now() - Duration::from_secs(3),
-            window: None,
-            state: None,
+            windows: HashMap::new(),
             flags,
         })
     }
@@ -95,10 +271,11 @@ impl App {
             .map_err(|error| error.to_string())
     }
 
-    /// Loads the config and sets the error text for the overlay
-    /// (feature 28). Command-line flags override the file. A missing
-    /// config file is not an error; the defaults apply.
-    fn load_config(&mut self) -> Config {
+    /// Loads the config. Returns the config and the error text for
+    /// the overlay (feature 28). Command-line flags override the
+    /// file. A missing config file is not an error; the defaults
+    /// apply.
+    fn load_config(&mut self) -> (Config, Option<String>) {
         let (mut config, mut errors) = if self.config_path.exists() {
             load(&self.config_path)
         } else {
@@ -112,7 +289,7 @@ impl App {
         self.config_mtime = std::fs::metadata(&self.config_path)
             .and_then(|meta| meta.modified())
             .ok();
-        self.overlay.config_error = if errors.is_empty() {
+        let error_text = if errors.is_empty() {
             None
         } else {
             Some(
@@ -123,15 +300,13 @@ impl App {
                     .join("\n"),
             )
         };
-        config
+        (config, error_text)
     }
 
-    /// Creates the window and all window state.
-    fn create_window(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-    ) -> Result<(Window, WindowState), String> {
-        let config = self.load_config();
+    /// Creates a window with one tab and one pane, and inserts it
+    /// into the window map. Returns the window id.
+    fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowId, String> {
+        let (config, config_error) = self.load_config();
         let fonts = poocha_font::FontLibrary::new(&config.font_family)
             .map_err(|error| format!("font error: {error}"))?;
         let frame = FrameBuilder::new(fonts, config.font_size);
@@ -146,6 +321,7 @@ impl App {
             },
         )?;
         window.set_ime_allowed(true);
+        let window_id = window.id();
 
         let (width, height) = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -159,250 +335,130 @@ impl App {
             Renderer::new(&instance, surface, width, height).map_err(|error| error.to_string())?;
         let egui = EguiLayer::new(window.raw().as_ref(), renderer.device(), renderer.format());
 
-        let (rows, cols) = grid_size(&frame, width, height);
-        let terminal = Arc::new(Mutex::new(Terminal::new(
+        let tab_bar = 28.0 * window.scale_factor() as f32;
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let width_px = (cols as f32 * metrics.cell_width) as usize;
+        let height_px = (rows as f32 * metrics.cell_height) as usize;
+
+        let tabs = TabStrip::new();
+        let pane_id = tabs.active().tree.focus();
+        let pane = pane::spawn(
+            window_id,
+            pane_id,
             rows,
             cols,
+            width_px,
+            height_px,
+            None,
             config.scrollback_limit,
-        )));
+            self.proxy.clone(),
+            frame.share(),
+            self.start,
+        )?;
 
-        let size = poocha_pty::PtySize {
-            rows: rows as u16,
-            cols: cols as u16,
-            width_px: width as u16,
-            height_px: height as u16,
-        };
-        let pty = poocha_pty::Pty::spawn(&poocha_pty::Command::shell(), size)
-            .map_err(|error| format!("pty error: {error}"))?;
-
-        let (writer_tx, writer_rx) = channel::<Vec<u8>>();
-        #[cfg(unix)]
-        let reader_file = pty.try_clone().map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        let writer_file = pty.try_clone().map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        let reader_file = pty.try_clone_reader().map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        let writer_file = pty.try_clone_writer().map_err(|error| error.to_string())?;
-
-        // The writer thread owns one PTY handle. The channel sends it
-        // replies and user input.
-        std::thread::spawn(move || {
-            use std::io::Write;
-            let mut file = writer_file;
-            while let Ok(bytes) = writer_rx.recv() {
-                if file.write_all(&bytes).is_err() {
-                    break;
-                }
-            }
-        });
-
-        // The reader thread blocks on reads. It holds the terminal
-        // mutex only while it feeds the parser (Ghostty model).
-        let reader_terminal = Arc::clone(&terminal);
-        let reader_writer = writer_tx.clone();
-        let proxy = self.proxy.clone();
-        let start = self.start;
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut file = reader_file;
-            let mut buffer = [0u8; 16 * 1024];
-            loop {
-                match file.read(&mut buffer) {
-                    Ok(0) | Err(_) => {
-                        let _ = proxy.send_event(PoochaEvent::ChildExited);
-                        break;
-                    }
-                    Ok(count) => {
-                        let events = reader_terminal
-                            .lock()
-                            .expect("terminal mutex")
-                            .feed(&buffer[..count], start.elapsed().as_millis() as u64);
-                        for event in events {
-                            match event {
-                                TerminalEvent::Reply(bytes) => {
-                                    let _ = reader_writer.send(bytes);
-                                }
-                                TerminalEvent::Damage => {
-                                    let _ = proxy.send_event(PoochaEvent::Redraw);
-                                }
-                                TerminalEvent::Title(title) => {
-                                    let _ = proxy.send_event(PoochaEvent::Title(title));
-                                }
-                                TerminalEvent::ClipboardSet { data, .. } => {
-                                    let _ = proxy.send_event(PoochaEvent::ClipboardSet { data });
-                                }
-                                TerminalEvent::ClipboardQuery { target } => {
-                                    let _ =
-                                        proxy.send_event(PoochaEvent::ClipboardQuery { target });
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let theme = theme(&terminal, &config);
+        let theme = theme(&pane.terminal, &config);
         let clear = wgpu::Color {
             r: theme.background[0] as f64,
             g: theme.background[1] as f64,
             b: theme.background[2] as f64,
             a: 1.0,
         };
-        let state = WindowState {
-            terminal,
-            writer_tx,
+        let overlay = Overlay {
+            config_error,
+            ..Overlay::default()
+        };
+        let mut panes = HashMap::new();
+        panes.insert(pane_id, pane);
+        let entry = WindowEntry {
+            window,
             renderer,
-            frame,
             egui,
-            pty,
+            overlay,
+            frame,
             theme,
             clear,
             mods: WinMods::default(),
             cursor_pos: (0.0, 0.0),
             pressed: None,
+            consent_target: None,
+            tabs,
+            panes,
         };
-        Ok((window, state))
+        self.windows.insert(window_id, entry);
+        Ok(window_id)
     }
 
-    /// Draws one frame: the grid, then the egui overlay on top.
-    fn render_frame(&mut self) {
-        let Some(window) = &self.window else { return };
-        let Some(state) = &mut self.state else { return };
-        let snapshot = state.terminal.lock().expect("terminal mutex").snapshot();
-        let quads = state.frame.build(&snapshot, &state.theme, true, (0.0, 0.0));
-        let uploads = state.frame.atlas_mut().take_uploads();
-        state.renderer.upload_atlas(&uploads);
-
-        // The IME preedit window follows the cursor (feature 24).
-        let metrics = state.frame.metrics();
-        window.set_ime_cursor_area(
-            snapshot.cursor.col as f32 * metrics.cell_width,
-            snapshot.cursor.row as f32 * metrics.cell_height,
-            metrics.cell_width.max(1.0) as u32,
-            metrics.cell_height.max(1.0) as u32,
-        );
-
-        let consent = if self.overlay.is_visible() {
-            let (width, height) = state.renderer.size();
-            let consent = state.egui.run(
-                window.raw().as_ref(),
-                state.renderer.device(),
-                state.renderer.queue(),
-                width,
-                height,
-                |ctx| self.overlay.show(ctx),
-            );
-            let mut paint = |context: &mut poocha_render::OverlayContext<'_>| {
-                let mut paint = PaintContext {
-                    device: context.device,
-                    queue: context.queue,
-                    encoder: context.encoder,
-                    view: context.view,
-                    width_px: context.width_px,
-                    height_px: context.height_px,
-                };
-                state.egui.paint(&mut paint);
-            };
-            state.renderer.render(&quads, state.clear, Some(&mut paint));
-            consent
-        } else {
-            state.renderer.render(&quads, state.clear, None);
-            ConsentAnswer::None
+    /// Closes one pane. When the tab of the pane becomes empty, the
+    /// tab closes. When the strip becomes empty, the window closes.
+    /// When the last window closes, the process exits.
+    fn close_pane(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, pane: PaneId) {
+        let Some(entry) = self.windows.get_mut(&window_id) else {
+            return;
         };
-
-        if consent != ConsentAnswer::None {
-            let writer = state.writer_tx.clone();
-            if let Some(target) = self.consent_target.take() {
-                let data = match consent {
-                    ConsentAnswer::Allow => {
-                        let text = arboard::Clipboard::new()
-                            .ok()
-                            .and_then(|mut board| board.get_text().ok())
-                            .unwrap_or_default();
-                        base64::encode(text.as_bytes())
-                    }
-                    // A deny sends an empty reply (feature 13).
-                    _ => String::new(),
-                };
-                let _ = writer.send(Terminal::clipboard_reply(&target, &data));
-            }
+        // Dropping the pane drops the PTY; the PTY drop handles the
+        // child process.
+        entry.panes.remove(&pane);
+        let Some(tab_id) = entry
+            .tabs
+            .tabs()
+            .iter()
+            .find(|tab| tab.tree.contains(pane))
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        let Some(tab) = entry.tabs.get_mut(tab_id) else {
+            return;
+        };
+        if tab.tree.close(pane).is_some() {
+            entry.window.request_redraw();
+            return;
         }
-    }
-
-    /// Handles one terminal resize (window resize, font size change).
-    fn resize_terminal(state: &WindowState, width: u32, height: u32) {
-        let (rows, cols) = grid_size(&state.frame, width, height);
-        let events = state.terminal.lock().expect("terminal mutex").resize(
-            rows,
-            cols,
-            width as usize,
-            height as usize,
-        );
-        for event in events {
-            if let TerminalEvent::Reply(bytes) = event {
-                let _ = state.writer_tx.send(bytes);
-            }
+        // The tab is empty. Close it.
+        if entry.tabs.close(tab_id).is_some() {
+            entry.window.request_redraw();
+            return;
         }
-        let _ = state.pty.resize(poocha_pty::PtySize {
-            rows: rows as u16,
-            cols: cols as u16,
-            width_px: width as u16,
-            height_px: height as u16,
-        });
-    }
-
-    /// Sends a mouse event at the cursor cell to the writer thread.
-    fn send_mouse(
-        state: &WindowState,
-        kind: MouseEventKind,
-        button: CoreMouseButton,
-        mods: CoreMods,
-    ) {
-        let metrics = state.frame.metrics();
-        let col = (state.cursor_pos.0 as f32 / metrics.cell_width) as usize + 1;
-        let row = (state.cursor_pos.1 as f32 / metrics.cell_height) as usize + 1;
-        let terminal = state.terminal.lock().expect("terminal mutex");
-        let size = terminal.size();
-        let col = col.clamp(1, size.cols);
-        let row = row.clamp(1, size.rows);
-        if let Some(bytes) = terminal.mouse_event(kind, button, col, row, mods) {
-            let _ = state.writer_tx.send(bytes);
+        // The strip is empty. Close the window.
+        self.windows.remove(&window_id);
+        if self.windows.is_empty() {
+            event_loop.exit();
         }
     }
 
     /// Applies a config that changed on disk (feature 28).
     fn reload_config(&mut self) {
-        let config = self.load_config();
-        let Some(window) = &self.window else { return };
-        let Some(state) = &mut self.state else { return };
-        let scale = window.scale_factor() as f32;
-        state.frame.set_size(config.font_size * scale);
-        state.theme = theme(&state.terminal, &config);
-        state.clear = wgpu::Color {
-            r: state.theme.background[0] as f64,
-            g: state.theme.background[1] as f64,
-            b: state.theme.background[2] as f64,
-            a: 1.0,
-        };
-        let (width, height) = window.inner_size();
-        Self::resize_terminal(state, width, height);
-        window.request_redraw();
+        let (config, config_error) = self.load_config();
+        for entry in self.windows.values_mut() {
+            entry.overlay.config_error = config_error.clone();
+            let scale = entry.window.scale_factor() as f32;
+            entry.set_font_size(config.font_size * scale);
+            if let Some(pane) = entry.focused_pane() {
+                entry.theme = theme(&pane.terminal, &config);
+            }
+            entry.clear = wgpu::Color {
+                r: entry.theme.background[0] as f64,
+                g: entry.theme.background[1] as f64,
+                b: entry.theme.background[2] as f64,
+                a: 1.0,
+            };
+            let (width, height) = entry.window.inner_size();
+            entry.resize_panes(width, height);
+            entry.window.request_redraw();
+        }
     }
 }
 
 impl ApplicationHandler<PoochaEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if !self.windows.is_empty() {
             return;
         }
         match self.create_window(event_loop) {
-            Ok((window, state)) => {
-                self.state = Some(state);
-                window.request_redraw();
-                self.window = Some(window);
+            Ok(window_id) => {
+                if let Some(entry) = self.windows.get(&window_id) {
+                    entry.window.request_redraw();
+                }
             }
             Err(error) => {
                 eprintln!("poocha: {error}");
@@ -413,17 +469,42 @@ impl ApplicationHandler<PoochaEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PoochaEvent) {
         match event {
-            PoochaEvent::Redraw => {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+            PoochaEvent::Redraw { window } => {
+                let Some(entry) = self.windows.get_mut(&window) else {
+                    return;
+                };
+                // The Redraw event has no pane id, so the app cannot
+                // know the damaged pane. It marks every inactive tab
+                // of the window. With one tab this is a no-op.
+                let tab_ids: Vec<u64> = entry.tabs.tabs().iter().map(|tab| tab.id).collect();
+                for tab_id in tab_ids {
+                    entry.tabs.mark_activity(tab_id);
+                }
+                entry.window.request_redraw();
+            }
+            PoochaEvent::Title {
+                window,
+                pane,
+                title,
+            } => {
+                let Some(entry) = self.windows.get_mut(&window) else {
+                    return;
+                };
+                let Some(tab_id) = entry
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|tab| tab.tree.panes().contains(&pane))
+                    .map(|tab| tab.id)
+                else {
+                    return;
+                };
+                entry.tabs.set_title(tab_id, title.clone());
+                if entry.tabs.active().id == tab_id {
+                    entry.window.set_title(&title);
                 }
             }
-            PoochaEvent::Title(title) => {
-                if let Some(window) = &self.window {
-                    window.set_title(&title);
-                }
-            }
-            PoochaEvent::ClipboardSet { data, .. } => {
+            PoochaEvent::ClipboardSet { data } => {
                 // The program sets the clipboard. poocha decodes the
                 // base64 data and stores it.
                 if let Some(bytes) = base64::decode(&data)
@@ -433,17 +514,25 @@ impl ApplicationHandler<PoochaEvent> for App {
                     let _ = board.set_text(text);
                 }
             }
-            PoochaEvent::ClipboardQuery { target } => {
-                self.consent_target = Some(target.clone());
-                self.overlay.clipboard_consent = Some(ClipboardConsent {
+            PoochaEvent::ClipboardQuery { window, target } => {
+                let Some(entry) = self.windows.get_mut(&window) else {
+                    return;
+                };
+                entry.consent_target = Some(target.clone());
+                entry.overlay.clipboard_consent = Some(ClipboardConsent {
                     target: target.chars().next().unwrap_or('c'),
                 });
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                entry.window.request_redraw();
             }
-            PoochaEvent::ChildExited => {
-                event_loop.exit();
+            PoochaEvent::ChildExited { window, pane } => {
+                self.close_pane(event_loop, window, pane);
+            }
+            PoochaEvent::WorkingDirectory { window, pane, path } => {
+                if let Some(entry) = self.windows.get(&window)
+                    && let Some(pane) = entry.panes.get(&pane)
+                {
+                    *pane.cwd.borrow_mut() = Some(PathBuf::from(path));
+                }
             }
         }
     }
@@ -451,57 +540,67 @@ impl ApplicationHandler<PoochaEvent> for App {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
+        window_id: WindowId,
         event: WindowEvent,
     ) {
-        let Some(window) = self.window.clone() else {
-            return;
-        };
-        let consumed = match &mut self.state {
-            Some(state) => state.egui.on_window_event(window.raw().as_ref(), &event),
-            None => false,
+        let consumed = match self.windows.get_mut(&window_id) {
+            Some(entry) => {
+                let raw = entry.window.raw();
+                entry.egui.on_window_event(raw.as_ref(), &event)
+            }
+            None => return,
         };
 
+        // The scale factor change needs the config, which borrows the
+        // whole app. Handle it before the entry borrow.
+        if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = &event {
+            let scale_factor = *scale_factor;
+            let (config, config_error) = self.load_config();
+            if let Some(entry) = self.windows.get_mut(&window_id) {
+                entry.overlay.config_error = config_error;
+                entry.set_font_size(config.font_size * scale_factor as f32);
+                entry.window.request_redraw();
+            }
+            return;
+        }
+
+        let Some(entry) = self.windows.get_mut(&window_id) else {
+            return;
+        };
         match event {
-            WindowEvent::RedrawRequested => self.render_frame(),
+            WindowEvent::RedrawRequested => entry.render_frame(),
             WindowEvent::Resized(size) => {
-                let Some(state) = &mut self.state else { return };
-                state.renderer.resize(size.width, size.height);
-                Self::resize_terminal(state, size.width, size.height);
-                window.request_redraw();
+                entry.renderer.resize(size.width, size.height);
+                entry.resize_panes(size.width, size.height);
+                entry.window.request_redraw();
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let config = self.load_config();
-                let Some(state) = &mut self.state else { return };
-                state.frame.set_size(config.font_size * scale_factor as f32);
-                window.request_redraw();
-            }
+            WindowEvent::ScaleFactorChanged { .. } => unreachable!("handled above"),
             WindowEvent::ModifiersChanged(modifiers) => {
-                let Some(state) = &mut self.state else { return };
-                state.mods = WinMods::from_winit(modifiers.state());
+                entry.mods = WinMods::from_winit(modifiers.state());
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if consumed || event.state != ElementState::Pressed {
                     return;
                 }
-                let Some(state) = &mut self.state else { return };
-                let application_cursor = state
+                let Some(pane) = entry.focused_pane() else {
+                    return;
+                };
+                let application_cursor = pane
                     .terminal
                     .lock()
                     .expect("terminal mutex")
                     .modes()
                     .application_cursor;
-                if let Some(bytes) = encode_key(&event, state.mods, application_cursor) {
-                    let _ = state.writer_tx.send(bytes);
+                if let Some(bytes) = encode_key(&event, entry.mods, application_cursor) {
+                    let _ = pane.writer_tx.send(bytes);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let Some(state) = &mut self.state else { return };
-                state.cursor_pos = (position.x, position.y);
+                entry.cursor_pos = (position.x, position.y);
                 if !consumed {
-                    let button = state.pressed.unwrap_or(CoreMouseButton::None);
-                    let mods = core_mods(state.mods);
-                    Self::send_mouse(state, MouseEventKind::Move, button, mods);
+                    let button = entry.pressed.unwrap_or(CoreMouseButton::None);
+                    let mods = core_mods(entry.mods);
+                    entry.send_mouse(MouseEventKind::Move, button, mods);
                 }
             }
             WindowEvent::MouseInput {
@@ -515,16 +614,15 @@ impl ApplicationHandler<PoochaEvent> for App {
                 let Some(core) = core_button(mouse_button(button)) else {
                     return;
                 };
-                let Some(state) = &mut self.state else { return };
-                let mods = core_mods(state.mods);
+                let mods = core_mods(entry.mods);
                 match button_state {
                     ElementState::Pressed => {
-                        state.pressed = Some(core);
-                        Self::send_mouse(state, MouseEventKind::Press, core, mods);
+                        entry.pressed = Some(core);
+                        entry.send_mouse(MouseEventKind::Press, core, mods);
                     }
                     ElementState::Released => {
-                        state.pressed = None;
-                        Self::send_mouse(state, MouseEventKind::Release, core, mods);
+                        entry.pressed = None;
+                        entry.send_mouse(MouseEventKind::Release, core, mods);
                     }
                 }
             }
@@ -532,7 +630,6 @@ impl ApplicationHandler<PoochaEvent> for App {
                 if consumed {
                     return;
                 }
-                let Some(state) = &mut self.state else { return };
                 let (button, lines) = match delta {
                     MouseScrollDelta::LineDelta(_, y) if y > 0.0 => {
                         (CoreMouseButton::WheelUp, y as usize)
@@ -548,14 +645,16 @@ impl ApplicationHandler<PoochaEvent> for App {
                     }
                     _ => return,
                 };
-                let mods = core_mods(state.mods);
+                let mods = core_mods(entry.mods);
                 for _ in 0..lines.max(1) {
-                    Self::send_mouse(state, MouseEventKind::Press, button, mods);
+                    entry.send_mouse(MouseEventKind::Press, button, mods);
                 }
             }
             WindowEvent::Focused(focused) => {
-                let Some(state) = &mut self.state else { return };
-                let focus_events = state
+                let Some(pane) = entry.focused_pane() else {
+                    return;
+                };
+                let focus_events = pane
                     .terminal
                     .lock()
                     .expect("terminal mutex")
@@ -567,24 +666,30 @@ impl ApplicationHandler<PoochaEvent> for App {
                     } else {
                         b"\x1b[O".to_vec()
                     };
-                    let _ = state.writer_tx.send(bytes);
+                    let _ = pane.writer_tx.send(bytes);
                 }
             }
             WindowEvent::Ime(ime) => match ime {
                 Ime::Preedit(text, _) => {
-                    self.overlay.ime_preedit = text;
-                    window.request_redraw();
+                    entry.overlay.ime_preedit = text;
+                    entry.window.request_redraw();
                 }
                 Ime::Commit(text) => {
-                    self.overlay.ime_preedit = String::new();
-                    let Some(state) = &mut self.state else { return };
-                    let _ = state.writer_tx.send(text.into_bytes());
-                    window.request_redraw();
+                    entry.overlay.ime_preedit = String::new();
+                    if let Some(pane) = entry.focused_pane() {
+                        let _ = pane.writer_tx.send(text.into_bytes());
+                    }
+                    entry.window.request_redraw();
                 }
                 _ => {}
             },
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                // Dropping the entry drops the panes, which drops the
+                // PTYs. The PTY drop handles the child process.
+                self.windows.remove(&window_id);
+                if self.windows.is_empty() {
+                    event_loop.exit();
+                }
             }
             _ => {}
         }
@@ -605,9 +710,15 @@ impl ApplicationHandler<PoochaEvent> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // Drop the PTY; its Drop sends SIGHUP to the child and reaps it.
-        self.state = None;
+        // Drop the windows; each PTY drop sends SIGHUP to the child
+        // and reaps it.
+        self.windows.clear();
     }
+}
+
+/// The height of the tab bar strip in pixels. Task 6 draws the bar.
+fn tab_bar_height(entry: &WindowEntry) -> f32 {
+    28.0 * entry.window.scale_factor() as f32
 }
 
 /// Maps the window modifiers to the core modifiers.
@@ -619,12 +730,37 @@ fn core_mods(mods: WinMods) -> CoreMods {
     }
 }
 
-/// Computes the grid size from the window pixels.
-fn grid_size(frame: &FrameBuilder, width: u32, height: u32) -> (usize, usize) {
-    let metrics = frame.metrics();
+/// Computes the grid size of the terminal area. The terminal area is
+/// the window minus the tab bar strip.
+fn grid_cells(metrics: &CellMetrics, width: u32, height: u32, tab_bar: f32) -> (usize, usize) {
     let cols = ((width as f32 / metrics.cell_width) as usize).max(1);
-    let rows = ((height as f32 / metrics.cell_height) as usize).max(1);
+    let rows = (((height as f32 - tab_bar).max(0.0) / metrics.cell_height) as usize).max(1);
     (rows, cols)
+}
+
+/// Resizes one pane: the terminal, then the PTY. Replies go to the
+/// writer thread of the pane.
+fn resize_pane(pane: &Pane, metrics: &CellMetrics, rect: CellRect) {
+    let rows = rect.rows.max(1);
+    let cols = rect.cols.max(1);
+    let width_px = (cols as f32 * metrics.cell_width) as usize;
+    let height_px = (rows as f32 * metrics.cell_height) as usize;
+    let events = pane
+        .terminal
+        .lock()
+        .expect("terminal mutex")
+        .resize(rows, cols, width_px, height_px);
+    for event in events {
+        if let TerminalEvent::Reply(bytes) = event {
+            let _ = pane.writer_tx.send(bytes);
+        }
+    }
+    let _ = pane.pty.resize(poocha_pty::PtySize {
+        rows: rows as u16,
+        cols: cols as u16,
+        width_px: width_px as u16,
+        height_px: height_px as u16,
+    });
 }
 
 /// Builds the draw theme from the terminal palette and the config.
