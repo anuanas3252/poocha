@@ -3,17 +3,26 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
+use nix::poll::{PollFd, PollFlags, poll};
 use poocha_pty::{Command, Pty, PtySize};
 
 /// Reads until `needle` is in the output or the timeout passes.
+/// Polls before each read, so the timeout fires even when the child
+/// sends no more output.
 fn read_until(pty: &mut Pty, needle: &[u8], timeout: Duration) -> Vec<u8> {
+    let mut reader = pty.try_clone().expect("clone the PTY");
     let start = Instant::now();
     let mut output = Vec::new();
     let mut buf = [0u8; 4096];
     while start.elapsed() < timeout {
-        match pty.read(&mut buf) {
+        let mut poll_fd = PollFd::new(reader.as_fd(), PollFlags::POLLIN);
+        if poll(std::slice::from_mut(&mut poll_fd), 100u16).unwrap() == 0 {
+            continue;
+        }
+        match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 output.extend_from_slice(&buf[..n]);

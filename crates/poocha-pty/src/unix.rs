@@ -110,8 +110,18 @@ impl Drop for Pty {
     fn drop(&mut self) {
         // Close the master first (the File drop does this). Then the
         // child gets SIGHUP. Reap the child so it does not become a
-        // zombie when it exits.
+        // zombie when it exits. Do not block forever: some children
+        // ignore SIGHUP.
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGHUP);
+        for _ in 0..100 {
+            match waitpid(self.child, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                _ => return,
+            }
+        }
+        let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
         let _ = waitpid(self.child, None);
     }
 }
