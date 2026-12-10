@@ -61,9 +61,6 @@ instead (see the table). Ctrl+Tab is free and can be added later.
 - A new window draws for the first time when the window manager
   sends the first `RedrawRequested`. The code sends no explicit
   initial `request_redraw`.
-- The split and new-tab paths call `load_config`. This call updates
-  the stored config mtime, so it can mask a pending config reload
-  from the file watcher check.
 - `SplitTree::new()` hardcodes pane id 0. Production code does not
   use it (the app assigns unique pane ids). Only tests use it.
 - Tofu text under XWayland: glyphs render as boxes on XWayland. This

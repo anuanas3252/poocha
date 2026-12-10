@@ -139,12 +139,14 @@ fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppA
             None
         }
         Key::Named(named) => match named {
+            // The command arms come first: Cmd+Alt+Arrow on macOS
+            // switches tabs; it does not focus a pane.
+            NamedKey::ArrowRight if command => Some(AppAction::NextTab),
+            NamedKey::ArrowLeft if command => Some(AppAction::PrevTab),
             NamedKey::ArrowLeft if mods.alt => Some(AppAction::FocusPane(Direction::Left)),
             NamedKey::ArrowRight if mods.alt => Some(AppAction::FocusPane(Direction::Right)),
             NamedKey::ArrowUp if mods.alt => Some(AppAction::FocusPane(Direction::Up)),
             NamedKey::ArrowDown if mods.alt => Some(AppAction::FocusPane(Direction::Down)),
-            NamedKey::ArrowRight if command => Some(AppAction::NextTab),
-            NamedKey::ArrowLeft if command => Some(AppAction::PrevTab),
             NamedKey::PageDown if command => Some(AppAction::MoveTabForward),
             NamedKey::PageUp if command => Some(AppAction::MoveTabBackward),
             _ => None,
@@ -419,7 +421,12 @@ impl App {
     /// the overlay (feature 28). Command-line flags override the
     /// file. A missing config file is not an error; the defaults
     /// apply.
-    fn load_config(&mut self) -> (Config, Option<String>) {
+    ///
+    /// This function never touches `config_mtime`. Only the file
+    /// watcher (`about_to_wait`) tracks the file time; otherwise a
+    /// load from `new_tab` or `split_focused` could mask a pending
+    /// reload.
+    fn load_config(&self) -> (Config, Option<String>) {
         let (mut config, mut errors) = if self.config_path.exists() {
             load(&self.config_path)
         } else {
@@ -430,9 +437,6 @@ impl App {
                 errors.push(error);
             }
         }
-        self.config_mtime = std::fs::metadata(&self.config_path)
-            .and_then(|meta| meta.modified())
-            .ok();
         let error_text = if errors.is_empty() {
             None
         } else {
@@ -447,10 +451,25 @@ impl App {
         (config, error_text)
     }
 
+    /// Reads the modification time of the config file. A missing
+    /// file gives `None`.
+    fn read_config_mtime(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.config_path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
     /// Creates a window with one tab and one pane, and inserts it
     /// into the window map. Returns the window id.
     fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowId, String> {
         let (config, config_error) = self.load_config();
+        // The first window sets the baseline for the reload watcher.
+        // Later loads (new tab, split) must not touch it: a load
+        // between a file edit and the watcher tick would mask the
+        // pending reload.
+        if self.config_mtime.is_none() {
+            self.config_mtime = self.read_config_mtime();
+        }
         let fonts = poocha_font::FontLibrary::new(&config.font_family)
             .map_err(|error| format!("font error: {error}"))?;
         let frame = FrameBuilder::new(fonts, config.font_size);
@@ -461,7 +480,11 @@ impl App {
             &WindowConfig {
                 title: "poocha".to_string(),
                 width: 80.0 * metrics.cell_width,
-                height: 24.0 * metrics.cell_height,
+                // `grid_cells` subtracts the tab bar strip, so the
+                // request adds it back: the first terminal gets 24
+                // rows. The size is logical and `BAR_HEIGHT` is in
+                // points, so the scale factor applies to both.
+                height: 24.0 * metrics.cell_height + tabbar::BAR_HEIGHT,
             },
         )?;
         window.set_ime_allowed(true);
@@ -896,6 +919,9 @@ impl ApplicationHandler<PoochaEvent> for App {
                 if entry.tabs.active().id == tab_id {
                     entry.window.set_title(&title);
                 }
+                // The tab bar shows the title of every tab, so a
+                // title change needs a redraw.
+                entry.window.request_redraw();
             }
             PoochaEvent::ClipboardSet { data } => {
                 // The program sets the clipboard. poocha decodes the
@@ -1128,11 +1154,10 @@ impl ApplicationHandler<PoochaEvent> for App {
             return;
         }
         self.last_config_check = Instant::now();
-        let mtime = std::fs::metadata(&self.config_path)
-            .and_then(|meta| meta.modified())
-            .ok();
+        let mtime = self.read_config_mtime();
         if mtime != self.config_mtime {
             self.reload_config();
+            self.config_mtime = mtime;
         }
     }
 
@@ -1328,6 +1353,25 @@ mod tests {
         assert_eq!(
             match_logical_key(&named(NamedKey::ArrowRight), &mods),
             Some(AppAction::FocusPane(Direction::Right))
+        );
+    }
+
+    #[test]
+    fn cmd_alt_arrows_switch_tabs_on_macos() {
+        // The command arms win over the alt arms: Cmd+Alt+Arrow
+        // switches tabs; it does not focus a pane.
+        let mods = WinMods {
+            logo: true,
+            alt: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowLeft), &mods),
+            Some(AppAction::PrevTab)
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowRight), &mods),
+            Some(AppAction::NextTab)
         );
     }
 
