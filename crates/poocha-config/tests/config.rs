@@ -88,6 +88,19 @@ fn parses_hex_and_named_colors() {
 }
 
 #[test]
+fn shell_integration_is_on_by_default_and_parses_on_off() {
+    let mut config = Config::default();
+    assert!(config.shell_integration);
+    config.apply("shell-integration", "off", 1).unwrap();
+    assert!(!config.shell_integration);
+    config.apply("shell-integration", "on", 2).unwrap();
+    assert!(config.shell_integration);
+    let err = config.apply("shell-integration", "yes", 3).unwrap_err();
+    assert_eq!(err.line, 3);
+    assert_eq!(err.message, "bad shell-integration \"yes\": use on or off");
+}
+
+#[test]
 fn parses_a_command_line_flag() {
     assert_eq!(
         parse_flag("--font-size=14").unwrap(),

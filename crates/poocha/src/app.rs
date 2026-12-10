@@ -29,6 +29,7 @@ use crate::base64;
 use crate::layout::{CellRect, Direction, PaneId, SplitAxis};
 use crate::pane::{self, Pane};
 use crate::paths;
+use crate::shell_integration;
 use crate::tabs::TabStrip;
 
 /// Events that other threads send to the main thread.
@@ -591,7 +592,7 @@ impl App {
             cols,
             width_px,
             height_px,
-            None,
+            shell_command(None, &config),
             config.scrollback_limit,
             self.proxy.clone(),
             frame.share(),
@@ -772,7 +773,7 @@ impl App {
             cols,
             (cols as f32 * metrics.cell_width) as usize,
             (rows as f32 * metrics.cell_height) as usize,
-            cwd,
+            shell_command(cwd, &config),
             config.scrollback_limit,
             proxy,
             entry.frame.share(),
@@ -882,7 +883,7 @@ impl App {
             rect.cols.max(1),
             (rect.cols as f32 * metrics.cell_width) as usize,
             (rect.rows as f32 * metrics.cell_height) as usize,
-            cwd,
+            shell_command(cwd, &config),
             config.scrollback_limit,
             proxy,
             entry.frame.share(),
@@ -1302,6 +1303,18 @@ impl ApplicationHandler<PoochaEvent> for App {
 /// pixels.
 fn tab_bar_height(entry: &WindowEntry) -> f32 {
     tabbar::BAR_HEIGHT * entry.window.scale_factor() as f32
+}
+
+/// Builds the command for a new pane: the user's shell in `cwd`, with
+/// the shell integration injected when the resources exist and the
+/// config allows it.
+fn shell_command(cwd: Option<PathBuf>, config: &Config) -> poocha_pty::Command {
+    let mut command = poocha_pty::Command::shell();
+    command.cwd = cwd;
+    match shell_integration::resources_dir() {
+        Some(resources) => shell_integration::inject(command, &resources, config.shell_integration),
+        None => command,
+    }
 }
 
 /// Maps the window modifiers to the core modifiers.

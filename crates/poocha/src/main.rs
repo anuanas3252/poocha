@@ -8,6 +8,7 @@ mod base64;
 mod layout;
 mod pane;
 mod paths;
+mod shell_integration;
 mod tabs;
 
 use std::process::ExitCode;

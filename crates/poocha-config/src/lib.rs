@@ -80,6 +80,10 @@ pub struct Config {
     pub foreground: Color,
     /// The default background color.
     pub background: Color,
+    /// Inject shell integration (OSC 133 marks and OSC 7) into new
+    /// panes. A config reload changes this only for panes that open
+    /// after the reload; panes that already run keep their shell.
+    pub shell_integration: bool,
 }
 
 impl Default for Config {
@@ -98,6 +102,7 @@ impl Default for Config {
                 g: 0x00,
                 b: 0x00,
             },
+            shell_integration: true,
         }
     }
 }
@@ -134,6 +139,17 @@ impl Config {
             }
             "foreground" => self.foreground = Color::parse(value).map_err(err)?,
             "background" => self.background = Color::parse(value).map_err(err)?,
+            "shell-integration" => {
+                self.shell_integration = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(err(format!(
+                            "bad shell-integration \"{value}\": use on or off"
+                        )));
+                    }
+                };
+            }
             INCLUDE_KEY => {
                 // The caller resolves includes. See ParseResult::includes.
             }

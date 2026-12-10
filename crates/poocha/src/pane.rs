@@ -36,7 +36,9 @@ pub struct Pane {
 }
 
 /// Spawns a pane: the terminal, the PTY, and the two I/O threads.
-/// `frame` is a shared builder from the window's `FrameBuilder`.
+/// `command` is the ready command for the PTY (the app builds it and
+/// injects the shell integration). `frame` is a shared builder from
+/// the window's `FrameBuilder`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     window: WindowId,
@@ -45,7 +47,7 @@ pub fn spawn(
     cols: usize,
     width_px: usize,
     height_px: usize,
-    cwd: Option<PathBuf>,
+    command: poocha_pty::Command,
     scrollback_limit: usize,
     proxy: EventLoopProxy<PoochaEvent>,
     frame: FrameBuilder,
@@ -53,8 +55,6 @@ pub fn spawn(
 ) -> Result<Pane, String> {
     let terminal = Arc::new(Mutex::new(Terminal::new(rows, cols, scrollback_limit)));
 
-    let mut command = poocha_pty::Command::shell();
-    command.cwd = cwd;
     let size = poocha_pty::PtySize {
         rows: rows as u16,
         cols: cols as u16,
