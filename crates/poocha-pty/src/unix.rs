@@ -15,7 +15,9 @@ use crate::{Command, PtySize};
 
 /// A Unix PTY with a child process.
 pub struct Pty {
-    master: File,
+    /// An Option, so drop can close the master before it signals the
+    /// child. The child then sees EOF on its terminal.
+    master: Option<File>,
     child: Pid,
 }
 
@@ -41,7 +43,7 @@ impl Pty {
             ForkResult::Parent { child } => {
                 drop(pty.slave);
                 Ok(Pty {
-                    master: File::from(pty.master),
+                    master: Some(File::from(pty.master)),
                     child,
                 })
             }
@@ -54,7 +56,7 @@ impl Pty {
     /// A second handle for the PTY. Use one handle for the reader
     /// thread and one for the writer thread.
     pub fn try_clone(&self) -> io::Result<File> {
-        self.master.try_clone()
+        self.master_file().and_then(|master| master.try_clone())
     }
 
     /// Changes the PTY size. The child gets `SIGWINCH`.
@@ -66,8 +68,20 @@ impl Pty {
             ws_ypixel: size.height_px,
         };
         // SAFETY: the fd is valid and winsize points to a valid struct.
-        unsafe { nix::libc::ioctl(self.master.as_raw_fd(), nix::libc::TIOCSWINSZ, &winsize) };
+        unsafe {
+            nix::libc::ioctl(
+                self.master_file()?.as_raw_fd(),
+                nix::libc::TIOCSWINSZ,
+                &winsize,
+            )
+        };
         Ok(())
+    }
+
+    fn master_file(&self) -> io::Result<&File> {
+        self.master
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))
     }
 
     /// The raw child process id.
@@ -97,43 +111,58 @@ impl Pty {
 
 impl Read for Pty {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.master.read(buf)
+        let mut master = self.master_file()?;
+        master.read(buf)
     }
 }
 
 impl Write for Pty {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.master.write(buf)
+        let mut master = self.master_file()?;
+        master.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.master.flush()
+        let mut master = self.master_file()?;
+        master.flush()
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // Close the master first (the File drop does this). Then the
-        // child gets SIGHUP. Reap the child so it does not become a
-        // zombie when it exits. Do not block forever: some children
-        // ignore SIGHUP.
-        eprintln!("DBG drop: sighup for {}", self.child);
+        // Close the master first. The child then sees EOF on its
+        // terminal, and the line discipline sends SIGHUP to the
+        // foreground process group. This matters: a child that is
+        // stuck in a terminal operation can stay unkillable while the
+        // master stays open (seen on macOS CI).
+        drop(self.master.take());
+        eprintln!("DBG drop: master closed, sighup for {}", self.child);
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGHUP);
-        for i in 0..100 {
+        if self.reap_bounded(100) {
+            return;
+        }
+        eprintln!("DBG drop: sigkill for {}", self.child);
+        let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
+        eprintln!("DBG drop: reaped after sigkill: {}", self.reap_bounded(100));
+    }
+}
+
+impl Pty {
+    /// Polls for the child exit for `polls` times 10 ms. Returns true
+    /// when the child is reaped or already gone.
+    fn reap_bounded(&self, polls: usize) -> bool {
+        for i in 0..polls {
             match waitpid(self.child, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => {
                     std::thread::sleep(std::time::Duration::from_millis(10))
                 }
                 other => {
                     eprintln!("DBG drop: reaped after {i} polls: {other:?}");
-                    return;
+                    return true;
                 }
             }
         }
-        eprintln!("DBG drop: sigkill for {}", self.child);
-        let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
-        let result = waitpid(self.child, None);
-        eprintln!("DBG drop: final reap: {result:?}");
+        false
     }
 }
 
