@@ -167,8 +167,12 @@ pub struct App {
 
 /// The state that belongs to one window.
 struct WindowEntry {
-    window: Window,
+    // Rust drops the fields in declaration order. The renderer owns
+    // the wgpu surface, so it must drop before the window. (The
+    // surface and the window share one `Arc`, so the winit window
+    // also stays alive while the surface exists.)
     renderer: Renderer,
+    window: Window,
     egui: EguiLayer,
     overlay: Overlay,
     /// The window's shared frame builder. Each pane holds a clone
@@ -1253,6 +1257,44 @@ mod tests {
         assert_eq!(
             match_logical_key(&character('t'), &mods),
             Some(AppAction::NewTab)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_n_is_new_window() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('n'), &mods),
+            Some(AppAction::NewWindow)
+        );
+        // Shift changes the logical key: Ctrl+Shift+N is "N".
+        assert_eq!(
+            match_logical_key(&character('N'), &mods),
+            Some(AppAction::NewWindow)
+        );
+    }
+
+    #[test]
+    fn cmd_n_is_new_window_on_macos() {
+        let mods = WinMods {
+            logo: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('n'), &mods),
+            Some(AppAction::NewWindow)
+        );
+    }
+
+    #[test]
+    fn plain_n_is_not_an_action() {
+        assert_eq!(
+            match_logical_key(&character('n'), &WinMods::default()),
+            None
         );
     }
 
