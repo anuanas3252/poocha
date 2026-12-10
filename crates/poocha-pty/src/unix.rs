@@ -136,14 +136,13 @@ impl Drop for Pty {
         // stuck in a terminal operation can stay unkillable while the
         // master stays open (seen on macOS CI).
         drop(self.master.take());
-        eprintln!("DBG drop: master closed, sighup for {}", self.child);
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGHUP);
         if self.reap_bounded(100) {
             return;
         }
-        eprintln!("DBG drop: sigkill for {}", self.child);
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
-        eprintln!("DBG drop: reaped after sigkill: {}", self.reap_bounded(100));
+        // Reap the child after the kill, so no zombie stays behind.
+        self.reap_bounded(100);
     }
 }
 
@@ -151,13 +150,12 @@ impl Pty {
     /// Polls for the child exit for `polls` times 10 ms. Returns true
     /// when the child is reaped or already gone.
     fn reap_bounded(&self, polls: usize) -> bool {
-        for i in 0..polls {
+        for _ in 0..polls {
             match waitpid(self.child, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => {
                     std::thread::sleep(std::time::Duration::from_millis(10))
                 }
-                other => {
-                    eprintln!("DBG drop: reaped after {i} polls: {other:?}");
+                _ => {
                     return true;
                 }
             }

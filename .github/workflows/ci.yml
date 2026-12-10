@@ -50,4 +50,4 @@ jobs:
         run: cargo build --workspace
 
       - name: Run the tests
-        run: cargo test --workspace -- --nocapture
+        run: cargo test --workspace
