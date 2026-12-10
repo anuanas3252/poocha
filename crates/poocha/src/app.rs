@@ -11,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poocha_config::{Config, ConfigError, load};
 use poocha_core::terminal::{
-    Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, Terminal, TerminalEvent,
+    Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking, ScreenKind,
+    Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
 use poocha_ui::tabbar::{self, TabBarAction, TabBarItem};
@@ -88,6 +89,23 @@ pub enum AppAction {
     PrevPane,
     /// Focuses the geometric neighbor in the direction.
     FocusPane(Direction),
+    /// Scrolls the view one page up.
+    ScrollPageUp,
+    /// Scrolls the view one page down.
+    ScrollPageDown,
+    /// Scrolls the view to the top of the scrollback.
+    ScrollToTop,
+    /// Scrolls the view back to the bottom.
+    ScrollToBottom,
+}
+
+/// A scroll target for `App::scroll_focused`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollDelta {
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
 }
 
 /// Matches a key press to an app action. Returns `None` when the key
@@ -95,7 +113,9 @@ pub enum AppAction {
 ///
 /// The matcher is platform-independent: the logo key or Ctrl+Shift
 /// together are the "command" modifiers for tab and window actions.
-/// Splits use Ctrl+Shift only. Pane focus uses Alt only.
+/// Splits use Ctrl+Shift only. Pane focus uses Alt only. Scrolling
+/// uses Shift only (page) or Ctrl+Shift (top and bottom), so shells
+/// keep plain PageUp, Home, and End.
 pub fn match_action(key: &KeyEvent, mods: &WinMods) -> Option<AppAction> {
     match_logical_key(&key.logical_key, mods)
 }
@@ -149,6 +169,12 @@ fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppA
             NamedKey::ArrowDown if mods.alt => Some(AppAction::FocusPane(Direction::Down)),
             NamedKey::PageDown if command => Some(AppAction::MoveTabForward),
             NamedKey::PageUp if command => Some(AppAction::MoveTabBackward),
+            // The command arms come first, so these shift arms never
+            // see Ctrl+Shift (that combination moves the tab).
+            NamedKey::PageUp if mods.shift => Some(AppAction::ScrollPageUp),
+            NamedKey::PageDown if mods.shift => Some(AppAction::ScrollPageDown),
+            NamedKey::Home if ctrl_shift => Some(AppAction::ScrollToTop),
+            NamedKey::End if ctrl_shift => Some(AppAction::ScrollToBottom),
             _ => None,
         },
         _ => None,
@@ -278,6 +304,40 @@ impl WindowEntry {
         }
     }
 
+    /// Handles one wheel event. Returns true when the wheel scrolled
+    /// the view: the pane under the cursor shows the primary screen
+    /// and the program does not track the mouse. Otherwise the wheel
+    /// goes to the program as mouse events (M3-A behavior).
+    fn mouse_wheel(&self, button: CoreMouseButton, lines: usize, mods: CoreMods) -> bool {
+        let Some((pane_id, _)) = self.pane_at(self.cursor_pos.0, self.cursor_pos.1) else {
+            return false;
+        };
+        let Some(pane) = self.panes.get(&pane_id) else {
+            return false;
+        };
+        let mut terminal = pane.terminal.lock().expect("terminal mutex");
+        let scrollable = wheel_scrolls_view(
+            terminal.screens().active_kind(),
+            terminal.modes().mouse_tracking,
+        );
+        if scrollable {
+            // One wheel notch scrolls 3 lines.
+            let amount = 3 * lines.max(1) as isize;
+            let delta = if button == CoreMouseButton::WheelUp {
+                -amount
+            } else {
+                amount
+            };
+            terminal.scroll_view(delta);
+            return true;
+        }
+        drop(terminal);
+        for _ in 0..lines.max(1) {
+            self.send_mouse(MouseEventKind::Press, button, mods);
+        }
+        false
+    }
+
     /// Draws one frame: the panes of the active tab, then the egui
     /// tab bar and overlay on top. Returns the tab bar action the
     /// user triggered, if any.
@@ -301,7 +361,9 @@ impl WindowEntry {
                 rect.x as f32 * metrics.cell_width,
                 tab_bar + rect.y as f32 * metrics.cell_height,
             );
-            if *pane_id == focused {
+            if *pane_id == focused && snapshot.cursor_visible {
+                // No IME area when the view hides the cursor row (a
+                // scrolled-up view, or a collapsed block row).
                 ime_area = Some((origin, snapshot.cursor.col, snapshot.cursor.row));
             }
             quads.extend(pane.frame.build(
@@ -625,7 +687,37 @@ impl App {
             AppAction::PrevTab => self.cycle_tab(window, -1),
             AppAction::MoveTabForward => self.move_tab(window, 1),
             AppAction::MoveTabBackward => self.move_tab(window, -1),
+            AppAction::ScrollPageUp => self.scroll_focused(window, ScrollDelta::PageUp),
+            AppAction::ScrollPageDown => self.scroll_focused(window, ScrollDelta::PageDown),
+            AppAction::ScrollToTop => self.scroll_focused(window, ScrollDelta::Top),
+            AppAction::ScrollToBottom => self.scroll_focused(window, ScrollDelta::Bottom),
         }
+    }
+
+    /// Scrolls the view of the focused pane. Locks the terminal,
+    /// scrolls, drops the lock, then requests a redraw. New output
+    /// resets the view to the bottom (poocha-core behavior).
+    fn scroll_focused(&mut self, window: WindowId, delta: ScrollDelta) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let Some(pane) = entry.focused_pane() else {
+            return;
+        };
+        {
+            let mut terminal = pane.terminal.lock().expect("terminal mutex");
+            let rows = terminal.size().rows as isize;
+            let amount = match delta {
+                ScrollDelta::PageUp => -rows,
+                ScrollDelta::PageDown => rows,
+                // The clamp in `scroll_view` stops at the ends. The +1
+                // avoids the overflow of `isize::MIN.unsigned_abs()`.
+                ScrollDelta::Top => isize::MIN + 1,
+                ScrollDelta::Bottom => isize::MAX,
+            };
+            terminal.scroll_view(amount);
+        }
+        entry.window.request_redraw();
     }
 
     /// Runs one tab bar action for the window.
@@ -1095,8 +1187,10 @@ impl ApplicationHandler<PoochaEvent> for App {
                     _ => return,
                 };
                 let mods = core_mods(entry.mods);
-                for _ in 0..lines.max(1) {
-                    entry.send_mouse(MouseEventKind::Press, button, mods);
+                // The wheel scrolls the view on the primary screen;
+                // otherwise the program gets the mouse events.
+                if entry.mouse_wheel(button, lines, mods) {
+                    entry.window.request_redraw();
                 }
             }
             WindowEvent::Focused(focused) => {
@@ -1184,6 +1278,13 @@ fn core_mods(mods: WinMods) -> CoreMods {
         alt: mods.alt,
         ctrl: mods.ctrl,
     }
+}
+
+/// The wheel rule: the wheel scrolls the view when the pane shows the
+/// primary screen and the program does not track the mouse. Otherwise
+/// the wheel goes to the program as mouse events.
+fn wheel_scrolls_view(screen: ScreenKind, tracking: MouseTracking) -> bool {
+    screen == ScreenKind::Primary && tracking == MouseTracking::Off
 }
 
 /// Computes the grid size of the terminal area. The terminal area is
@@ -1440,5 +1541,83 @@ mod tests {
             match_logical_key(&named(NamedKey::ArrowRight), &WinMods::default()),
             None
         );
+    }
+
+    #[test]
+    fn shift_pageup_scrolls_a_page() {
+        let mods = WinMods {
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::PageUp), &mods),
+            Some(AppAction::ScrollPageUp)
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::PageDown), &mods),
+            Some(AppAction::ScrollPageDown)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_home_scrolls_to_top() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::Home), &mods),
+            Some(AppAction::ScrollToTop)
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::End), &mods),
+            Some(AppAction::ScrollToBottom)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_pageup_still_moves_the_tab() {
+        // Ctrl+Shift+PageUp is a command key: it moves the tab. Only
+        // shift alone scrolls the view.
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::PageUp), &mods),
+            Some(AppAction::MoveTabBackward)
+        );
+    }
+
+    #[test]
+    fn plain_pageup_and_home_are_not_actions() {
+        // The shell keeps plain PageUp and Home.
+        assert_eq!(
+            match_logical_key(&named(NamedKey::PageUp), &WinMods::default()),
+            None
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::Home), &WinMods::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn wheel_scrolls_only_on_primary_without_mouse_tracking() {
+        assert!(wheel_scrolls_view(ScreenKind::Primary, MouseTracking::Off));
+        assert!(!wheel_scrolls_view(
+            ScreenKind::Alternate,
+            MouseTracking::Off
+        ));
+        assert!(!wheel_scrolls_view(
+            ScreenKind::Primary,
+            MouseTracking::Normal
+        ));
+        assert!(!wheel_scrolls_view(
+            ScreenKind::Primary,
+            MouseTracking::AnyEvent
+        ));
     }
 }
