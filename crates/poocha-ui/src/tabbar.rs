@@ -1,8 +1,9 @@
 //! The tab bar: one egui panel at the top of the window.
 //!
 //! The geometry is a pure function (`layout` and `hit`), so the
-//! tests run without an egui context. `show` draws the bar with
-//! egui widgets.
+//! tests run without an egui context. `show` draws the rectangles
+//! from `layout` and maps clicks with `hit`, so the tested geometry
+//! is the production geometry.
 
 use egui::{Context, Rect};
 
@@ -118,37 +119,98 @@ pub fn hit(layout: &TabBarLayout, x: f32, y: f32) -> Option<TabBarAction> {
 /// Draws the tab bar into `ctx` (one egui `Panel` at the top) and
 /// returns the action the user triggered, if any.
 pub fn show(ctx: &Context, items: &[TabBarItem]) -> Option<TabBarAction> {
-    let mut action = None;
     ctx.root_ui(|ui| {
         egui::Panel::top("tab_bar")
             .exact_size(BAR_HEIGHT)
+            // No inner margins: the content gets the full bar height.
+            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for item in items {
-                        // The activity dot shows only on an inactive
-                        // tab with unseen output. It is a painted
-                        // circle, not text.
-                        if item.activity && !item.active {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                            ui.painter()
-                                .circle_filled(rect.center(), 3.0, egui::Color32::YELLOW);
-                        }
-                        if ui.selectable_label(item.active, &item.title).clicked() {
-                            action = Some(TabBarAction::Select(item.id));
-                        }
-                        if ui.small_button(text(TextKey::TabBarClose)).clicked() {
-                            action = Some(TabBarAction::Close(item.id));
-                        }
-                        ui.separator();
-                    }
-                    if ui.button(text(TextKey::TabBarNew)).clicked() {
-                        action = Some(TabBarAction::New);
-                    }
+                let content = ui.available_rect_before_wrap();
+                let origin = content.min;
+                let bar = layout(items, content.width());
+                // One interaction region for the whole bar. `hit`
+                // maps the click position to the action.
+                let response = ui.allocate_rect(content, egui::Sense::click());
+                let mut action = None;
+                if response.clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let local = pos - origin;
+                    action = hit(&bar, local.x, local.y);
+                }
+                let hovered = response.hover_pos().and_then(|pos| {
+                    let local = pos - origin;
+                    hit(&bar, local.x, local.y)
                 });
-            });
-    });
-    action
+
+                let painter = ui.painter().clone();
+                let font = egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Body));
+                for (item, tab) in items.iter().zip(&bar.tabs) {
+                    // A tab width of zero means the tab does not fit
+                    // in the bar. Skip it.
+                    if tab.rect.width() <= 0.0 {
+                        continue;
+                    }
+                    let rect = tab.rect.translate(origin.to_vec2());
+                    if item.active {
+                        painter.rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+                    } else if matches!(hovered, Some(TabBarAction::Select(id)) if id == item.id) {
+                        painter.rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    // The activity dot shows only on an inactive tab
+                    // with unseen output. It is a painted circle, not
+                    // text.
+                    let mut text_left = rect.left() + 6.0;
+                    if item.activity && !item.active {
+                        painter.circle_filled(
+                            egui::pos2(rect.left() + 9.0, rect.center().y),
+                            3.0,
+                            egui::Color32::YELLOW,
+                        );
+                        text_left += 12.0;
+                    }
+                    // The title is clipped to the tab rect minus the
+                    // close strip. A long title stays inside the tab.
+                    let close = tab.close.translate(origin.to_vec2());
+                    let text_rect = egui::Rect::from_min_max(
+                        egui::pos2(text_left, rect.top()),
+                        egui::pos2(close.left(), rect.bottom()),
+                    );
+                    painter.with_clip_rect(text_rect).text(
+                        egui::pos2(text_left, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &item.title,
+                        font.clone(),
+                        ui.visuals().text_color(),
+                    );
+                    if matches!(hovered, Some(TabBarAction::Close(id)) if id == item.id) {
+                        painter.rect_filled(close, 3.0, ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    painter.text(
+                        close.center(),
+                        egui::Align2::CENTER_CENTER,
+                        text(TextKey::TabBarClose),
+                        font.clone(),
+                        ui.visuals().text_color(),
+                    );
+                }
+                if bar.new_button.width() > 0.0 {
+                    let rect = bar.new_button.translate(origin.to_vec2());
+                    if matches!(hovered, Some(TabBarAction::New)) {
+                        painter.rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        text(TextKey::TabBarNew),
+                        font,
+                        ui.visuals().text_color(),
+                    );
+                }
+                action
+            })
+            .inner
+    })
 }
 
 #[cfg(test)]

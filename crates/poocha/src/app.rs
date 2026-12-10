@@ -864,7 +864,7 @@ impl ApplicationHandler<PoochaEvent> for App {
                     .tabs
                     .tabs()
                     .iter()
-                    .find(|tab| tab.tree.panes().contains(&pane))
+                    .find(|tab| tab.tree.contains(pane))
                     .map(|tab| tab.id);
                 if let Some(tab_id) = tab_id {
                     entry.tabs.mark_activity(tab_id);
