@@ -6,6 +6,10 @@ use super::cell::Row;
 pub struct Scrollback {
     rows: VecDeque<Row>,
     limit: usize,
+    /// Total rows pushed since creation. It never resets. The
+    /// terminal uses it to give rows and blocks an absolute row
+    /// number that stays valid when rows scroll off the screen.
+    total_pushed: usize,
 }
 
 impl Scrollback {
@@ -13,6 +17,7 @@ impl Scrollback {
         Self {
             rows: VecDeque::new(),
             limit,
+            total_pushed: 0,
         }
     }
 
@@ -24,6 +29,7 @@ impl Scrollback {
             self.rows.pop_front();
         }
         self.rows.push_back(row);
+        self.total_pushed += 1;
     }
 
     pub fn pop(&mut self) -> Option<Row> {
@@ -48,6 +54,11 @@ impl Scrollback {
 
     pub fn limit(&self) -> usize {
         self.limit
+    }
+
+    /// Total rows pushed since creation. See the field comment.
+    pub fn total_pushed(&self) -> usize {
+        self.total_pushed
     }
 
     pub fn set_limit(&mut self, limit: usize) {

@@ -63,9 +63,14 @@ pub enum TerminalEvent {
 pub struct Snapshot {
     pub rows: Vec<Row>,
     pub cursor: Cursor,
+    /// False when the cursor row is not in `rows`: the view is
+    /// scrolled up, or the row is inside a collapsed block.
+    pub cursor_visible: bool,
     pub screen: ScreenKind,
     pub modes: Modes,
     pub scrollback_rows: usize,
+    /// Lines the view is scrolled up. 0 = live view at the bottom.
+    pub view_offset: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +90,7 @@ pub struct Terminal {
     current_hyperlink: Option<u32>,
     dec_special_graphics: bool,
     size_px: (usize, usize),
+    view_offset: usize,
 }
 
 impl Terminal {
@@ -105,6 +111,7 @@ impl Terminal {
             current_hyperlink: None,
             dec_special_graphics: false,
             size_px: (0, 0),
+            view_offset: 0,
         }
     }
 
@@ -129,6 +136,7 @@ impl Terminal {
         for row in primary_overflow {
             self.scrollback.push(row);
         }
+        self.view_offset = self.view_offset.min(self.scrollback.len());
         self.size_px = (width_px, height_px);
         self.modes.synchronized_output = false;
         if self.modes.in_band_resize {
@@ -264,6 +272,8 @@ impl Terminal {
             changed |= self.handle_action(action, time_ms, &mut events);
         }
         if changed {
+            // New output jumps the view back to the bottom.
+            self.view_offset = 0;
             events.push(TerminalEvent::Damage);
         }
         events
@@ -384,7 +394,9 @@ impl Terminal {
         if self.screens.active_kind() != ScreenKind::Primary {
             return;
         }
-        let row = self.screens.active().cursor().row;
+        // Store the row as an absolute history row, so it stays
+        // correct when the row scrolls off into the scrollback.
+        let row = self.scrollback.total_pushed() + self.screens.active().cursor().row;
         match prompt.action {
             SemanticAction::PromptStart => {
                 let id = self.blocks.prompt_start(row);
@@ -457,30 +469,145 @@ impl Terminal {
         }
     }
 
-    pub fn snapshot(&self) -> Snapshot {
-        let rows = self
-            .screens
-            .active()
-            .cells()
+    /// Scrolls the view by `delta` lines (negative = up). The offset
+    /// is clamped to the scrollback length. Does nothing on the
+    /// alternate screen. New output resets the view to the bottom.
+    pub fn scroll_view(&mut self, delta: isize) {
+        if self.screens.active_kind() != ScreenKind::Primary {
+            return;
+        }
+        let max = self.scrollback.len();
+        self.view_offset = if delta < 0 {
+            self.view_offset
+                .saturating_add(delta.unsigned_abs())
+                .min(max)
+        } else {
+            self.view_offset.saturating_sub(delta as usize)
+        };
+    }
+
+    /// Lines the view is scrolled up. 0 = live view at the bottom.
+    pub fn view_offset(&self) -> usize {
+        self.view_offset
+    }
+
+    /// Scrolls so that the absolute row `row` is the top visible row.
+    /// Clamped: a row on the live screen keeps the view at the
+    /// bottom. See `prompt_rows` for the absolute row definition.
+    pub fn scroll_to_top_row(&mut self, row: usize) {
+        if self.screens.active_kind() != ScreenKind::Primary {
+            return;
+        }
+        self.view_offset = self.scrollback.len().saturating_sub(row);
+    }
+
+    /// Absolute rows of all block prompt rows, oldest first. Absolute
+    /// row 0 is scrollback row 0; screen row r is scrollback_len + r.
+    /// Prompts that scrolled out of the scrollback are not in the
+    /// list.
+    pub fn prompt_rows(&self) -> Vec<usize> {
+        let dropped = self.scrollback.total_pushed() - self.scrollback.len();
+        self.blocks
+            .blocks()
             .iter()
-            .enumerate()
-            .filter(|(index, row)| {
-                let Some(id) = row.block_id else {
-                    return true;
-                };
-                self.blocks
-                    .get(id)
-                    .is_none_or(|block| !block.collapsed || *index == block.command_row)
-            })
-            .map(|(_, row)| row.clone())
-            .collect();
+            .filter_map(|block| block.command_row.checked_sub(dropped))
+            .collect()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let screen = self.screens.active();
+        let scrollback_len = self.scrollback.len();
+        let dropped = self.scrollback.total_pushed() - scrollback_len;
+        let offset = if self.screens.active_kind() == ScreenKind::Primary {
+            self.view_offset.min(scrollback_len)
+        } else {
+            0
+        };
+        let screen_rows = screen.cells().len();
+        let cursor_absolute = scrollback_len + screen.cursor().row;
+        let (rows, cursor_row, cursor_visible) = if offset == 0 {
+            // Fast path: the live screen only, no scrollback rows.
+            let iter = screen
+                .cells()
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (scrollback_len + index, row));
+            self.collect_rows(iter, screen_rows, cursor_absolute, dropped)
+        } else {
+            // The window is the last `screen_rows` rows of
+            // scrollback ++ screen, minus the bottom `offset` rows.
+            // The offset can be larger than the screen height; the
+            // window then holds scrollback rows only.
+            let scrollback_take = offset.min(screen_rows);
+            let screen_take = screen_rows.saturating_sub(offset);
+            let iter = screen
+                .cells()
+                .iter()
+                .take(screen_take)
+                .enumerate()
+                .map(|(index, row)| (scrollback_len + index, row));
+            let iter = self
+                .scrollback
+                .rows()
+                .iter()
+                .skip(scrollback_len - offset)
+                .take(scrollback_take)
+                .enumerate()
+                .map(|(index, row)| (scrollback_len - offset + index, row))
+                .chain(iter);
+            self.collect_rows(iter, screen_rows, cursor_absolute, dropped)
+        };
+        let mut cursor = screen.cursor();
+        cursor.row = cursor_row;
         Snapshot {
             rows,
-            cursor: self.screens.active().cursor(),
+            cursor,
+            cursor_visible,
             screen: self.screens.active_kind(),
             modes: self.modes,
-            scrollback_rows: self.scrollback.len(),
+            scrollback_rows: scrollback_len,
+            view_offset: offset,
         }
+    }
+
+    /// Copies the visible rows and remaps the cursor into the
+    /// filtered list. `absolute` is the combined index of a row:
+    /// scrollback row 0 is 0, screen row r is scrollback_len + r.
+    fn collect_rows<'a>(
+        &self,
+        iter: impl Iterator<Item = (usize, &'a Row)>,
+        capacity: usize,
+        cursor_absolute: usize,
+        dropped: usize,
+    ) -> (Vec<Row>, usize, bool) {
+        let mut rows = Vec::with_capacity(capacity);
+        let mut cursor_row = 0;
+        let mut cursor_visible = false;
+        for (absolute, row) in iter {
+            let visible = self.row_visible(row, absolute, dropped);
+            if absolute == cursor_absolute {
+                cursor_row = rows.len();
+                cursor_visible = visible;
+            }
+            if visible {
+                rows.push(row.clone());
+            }
+        }
+        (rows, cursor_row, cursor_visible)
+    }
+
+    /// True when a row is in the snapshot: rows of a collapsed block
+    /// are hidden, except the command row. `command_row` is an
+    /// absolute history row (see `CommandBlock`), so `dropped` (rows
+    /// that fell out of the scrollback) converts it to the combined
+    /// index.
+    fn row_visible(&self, row: &Row, absolute: usize, dropped: usize) -> bool {
+        let Some(id) = row.block_id else {
+            return true;
+        };
+        self.blocks
+            .get(id)
+            .is_none_or(|block| !block.collapsed || block.command_row == absolute + dropped)
     }
 
     pub fn row_text(&self, row: usize) -> String {

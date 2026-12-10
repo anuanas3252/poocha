@@ -304,10 +304,12 @@ impl WindowEntry {
             if *pane_id == focused {
                 ime_area = Some((origin, snapshot.cursor.col, snapshot.cursor.row));
             }
-            quads.extend(
-                pane.frame
-                    .build(&snapshot, &self.theme, *pane_id == focused, origin),
-            );
+            quads.extend(pane.frame.build(
+                &snapshot,
+                &self.theme,
+                *pane_id == focused && snapshot.cursor_visible,
+                origin,
+            ));
         }
 
         // One upload path: only the window's main builder feeds the

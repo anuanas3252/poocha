@@ -6,6 +6,9 @@ pub struct CommandBlock {
     pub run_time_ms: Option<u64>,
     pub exit_status: Option<i32>,
     pub collapsed: bool,
+    /// The row of the command line, as an absolute history row: the
+    /// scrollback `total_pushed` count at the time, plus the screen
+    /// row. It stays correct when the row scrolls off the screen.
     pub command_row: usize,
 }
 
