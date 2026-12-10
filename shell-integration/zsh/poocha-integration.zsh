@@ -16,4 +16,4 @@ autoload -Uz add-zsh-hook
 add-zsh-hook precmd __poocha_precmd
 add-zsh-hook preexec __poocha_preexec
 # The B mark goes at the end of the prompt.
-PS1=$'%{\e]133;B\e\\%}'"$PS1"
+PS1="$PS1"$'%{\e]133;B\e\\%}'
