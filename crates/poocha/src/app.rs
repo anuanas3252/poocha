@@ -211,6 +211,9 @@ struct WindowEntry {
     mods: WinMods,
     cursor_pos: (f64, f64),
     pressed: Option<CoreMouseButton>,
+    /// Sub-line remainder of touchpad pixel deltas. One whole line
+    /// is one cell height of pixels.
+    wheel_pixels: f64,
     /// The pane and the OSC 52 target that wait for user consent.
     consent_target: Option<(PaneId, String)>,
     tabs: TabStrip,
@@ -304,11 +307,20 @@ impl WindowEntry {
         }
     }
 
-    /// Handles one wheel event. Returns true when the wheel scrolled
-    /// the view: the pane under the cursor shows the primary screen
-    /// and the program does not track the mouse. Otherwise the wheel
-    /// goes to the program as mouse events (M3-A behavior).
-    fn mouse_wheel(&self, button: CoreMouseButton, lines: usize, mods: CoreMods) -> bool {
+    /// Handles one wheel event. `lines` is the mouse-event count for
+    /// the program path; `scroll_lines` is the view scroll amount
+    /// (3 lines per wheel notch, or the accumulated pixel lines of a
+    /// touchpad). Returns true when the wheel scrolled the view: the
+    /// pane under the cursor shows the primary screen and the program
+    /// does not track the mouse. Otherwise the wheel goes to the
+    /// program as mouse events (M3-A behavior).
+    fn mouse_wheel(
+        &self,
+        button: CoreMouseButton,
+        lines: usize,
+        scroll_lines: usize,
+        mods: CoreMods,
+    ) -> bool {
         let Some((pane_id, _)) = self.pane_at(self.cursor_pos.0, self.cursor_pos.1) else {
             return false;
         };
@@ -321,8 +333,7 @@ impl WindowEntry {
             terminal.modes().mouse_tracking,
         );
         if scrollable {
-            // One wheel notch scrolls 3 lines.
-            let amount = 3 * lines.max(1) as isize;
+            let amount = scroll_lines as isize;
             let delta = if button == CoreMouseButton::WheelUp {
                 -amount
             } else {
@@ -611,6 +622,7 @@ impl App {
             mods: WinMods::default(),
             cursor_pos: (0.0, 0.0),
             pressed: None,
+            wheel_pixels: 0.0,
             consent_target: None,
             tabs,
             panes,
@@ -1173,23 +1185,44 @@ impl ApplicationHandler<PoochaEvent> for App {
                 }
                 let (button, lines) = match delta {
                     MouseScrollDelta::LineDelta(_, y) if y > 0.0 => {
+                        // A wheel mouse after a touchpad gesture
+                        // starts with a clean accumulator.
+                        entry.wheel_pixels = 0.0;
                         (CoreMouseButton::WheelUp, y as usize)
                     }
                     MouseScrollDelta::LineDelta(_, y) if y < 0.0 => {
+                        entry.wheel_pixels = 0.0;
                         (CoreMouseButton::WheelDown, (-y) as usize)
                     }
-                    MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => {
-                        (CoreMouseButton::WheelUp, 1)
-                    }
-                    MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => {
-                        (CoreMouseButton::WheelDown, 1)
+                    MouseScrollDelta::PixelDelta(position) => {
+                        // Touchpads send many small pixel deltas.
+                        // Accumulate them; one cell height is one
+                        // line.
+                        let cell_height = entry.frame.metrics().cell_height;
+                        let (acc, lines) =
+                            accumulate_wheel(entry.wheel_pixels, position.y, cell_height);
+                        entry.wheel_pixels = acc;
+                        if lines == 0 {
+                            return;
+                        }
+                        if lines > 0 {
+                            (CoreMouseButton::WheelUp, lines.unsigned_abs() as usize)
+                        } else {
+                            (CoreMouseButton::WheelDown, lines.unsigned_abs() as usize)
+                        }
                     }
                     _ => return,
                 };
                 let mods = core_mods(entry.mods);
                 // The wheel scrolls the view on the primary screen;
-                // otherwise the program gets the mouse events.
-                if entry.mouse_wheel(button, lines, mods) {
+                // otherwise the program gets the mouse events. A
+                // wheel notch scrolls 3 lines; accumulated pixel
+                // deltas scroll their whole lines (no 3x factor).
+                let scroll_lines = match delta {
+                    MouseScrollDelta::PixelDelta(_) => lines,
+                    _ => 3 * lines.max(1),
+                };
+                if entry.mouse_wheel(button, lines, scroll_lines, mods) {
                     entry.window.request_redraw();
                 }
             }
@@ -1285,6 +1318,17 @@ fn core_mods(mods: WinMods) -> CoreMods {
 /// the wheel goes to the program as mouse events.
 fn wheel_scrolls_view(screen: ScreenKind, tracking: MouseTracking) -> bool {
     screen == ScreenKind::Primary && tracking == MouseTracking::Off
+}
+
+/// Accumulates touchpad pixel deltas into whole scroll lines. One
+/// line is `cell_height` pixels. Returns the new accumulator (the
+/// sub-line remainder) and the whole lines to scroll. The sign
+/// matches the delta sign: positive `delta_px` gives positive lines
+/// (scroll up, like `LineDelta` with y > 0).
+fn accumulate_wheel(acc: f64, delta_px: f64, cell_height: f32) -> (f64, i32) {
+    let total = acc + delta_px;
+    let lines = (total / cell_height as f64).trunc() as i32;
+    (total - f64::from(lines) * cell_height as f64, lines)
 }
 
 /// Computes the grid size of the terminal area. The terminal area is
@@ -1619,5 +1663,28 @@ mod tests {
             ScreenKind::Primary,
             MouseTracking::AnyEvent
         ));
+    }
+
+    #[test]
+    fn wheel_pixels_accumulate_to_whole_lines() {
+        // Below the threshold: no line, the accumulator keeps the
+        // rest.
+        let (acc, lines) = accumulate_wheel(0.0, 5.0, 20.0);
+        assert_eq!((acc, lines), (5.0, 0));
+        // The next delta crosses the threshold; the remainder stays.
+        let (acc, lines) = accumulate_wheel(acc, 18.0, 20.0);
+        assert_eq!((acc, lines), (3.0, 1));
+    }
+
+    #[test]
+    fn wheel_pixels_exact_threshold() {
+        let (acc, lines) = accumulate_wheel(0.0, 40.0, 20.0);
+        assert_eq!((acc, lines), (0.0, 2));
+    }
+
+    #[test]
+    fn wheel_pixels_negative_direction() {
+        let (acc, lines) = accumulate_wheel(0.0, -25.0, 20.0);
+        assert_eq!((acc, lines), (-5.0, -1));
     }
 }
