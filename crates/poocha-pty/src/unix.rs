@@ -30,6 +30,11 @@ impl Pty {
             ws_ypixel: size.height_px,
         };
         let pty = openpty(Some(&winsize), None).map_err(to_io)?;
+        // Build the child data before fork. The child must only call
+        // async-signal-safe functions: after fork in a process with
+        // threads, a call like malloc can deadlock on a lock that
+        // another thread held at fork time.
+        let exec = ExecPlan::new(command);
         // SAFETY: fork is safe to call here. The child only runs
         // async-signal-safe calls before exec.
         match unsafe { nix::unistd::fork() }.map_err(to_io)? {
@@ -41,7 +46,7 @@ impl Pty {
                 })
             }
             ForkResult::Child => {
-                child_main(command, pty.slave);
+                child_main(&exec, pty.slave);
             }
         }
     }
@@ -126,9 +131,74 @@ impl Drop for Pty {
     }
 }
 
+/// All data the child process needs, built before fork.
+struct ExecPlan {
+    argv: Vec<CString>,
+    envp: Vec<CString>,
+    /// Candidate program paths for the PATH search. One entry when the
+    /// program has a slash.
+    candidates: Vec<CString>,
+    cwd: Option<CString>,
+}
+
+impl ExecPlan {
+    fn new(command: &Command) -> ExecPlan {
+        let program = cstring(&command.program);
+        let mut argv = Vec::with_capacity(command.args.len() + 1);
+        argv.push(program.clone());
+        for arg in &command.args {
+            argv.push(cstring(arg));
+        }
+        let mut envp: Vec<CString> = std::env::vars_os()
+            .map(|(key, value)| {
+                let mut bytes = key.as_bytes().to_vec();
+                bytes.push(b'=');
+                bytes.extend_from_slice(value.as_bytes());
+                CString::new(bytes).unwrap_or_default()
+            })
+            .collect();
+        // The command's own variables override the inherited ones, and
+        // TERM/COLORTERM describe poocha.
+        let mut extra = command.env.clone();
+        extra.push((OsString::from("TERM"), OsString::from("poocha")));
+        extra.push((OsString::from("COLORTERM"), OsString::from("truecolor")));
+        for (key, value) in &extra {
+            let mut bytes = key.as_bytes().to_vec();
+            bytes.push(b'=');
+            bytes.extend_from_slice(value.as_bytes());
+            let entry = CString::new(bytes).unwrap_or_default();
+            let prefix = format!("{}=", key.to_string_lossy());
+            envp.retain(|e| !e.to_bytes().starts_with(prefix.as_bytes()));
+            envp.push(entry);
+        }
+        let candidates = if command.program.as_bytes().contains(&b'/') {
+            vec![program]
+        } else {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path)
+                .map(|dir| {
+                    let candidate = dir.join(std::ffi::OsStr::from_bytes(program.as_bytes()));
+                    CString::new(candidate.as_os_str().as_bytes()).unwrap_or_default()
+                })
+                .collect()
+        };
+        let cwd = command
+            .cwd
+            .as_ref()
+            .map(|cwd| CString::new(cwd.as_os_str().as_bytes()).unwrap_or_default());
+        ExecPlan {
+            argv,
+            envp,
+            candidates,
+            cwd,
+        }
+    }
+}
+
 /// Runs in the child process after fork. Never returns: it execs the
-/// command, or exits on error.
-fn child_main(command: &Command, slave: OwnedFd) -> ! {
+/// command, or exits on error. Only async-signal-safe calls are allowed
+/// here: no allocation, no locks.
+fn child_main(exec: &ExecPlan, slave: OwnedFd) -> ! {
     let fail = |_: Errno| -> ! {
         // No allocation-free way to report the error. Exit code 127 is
         // the shell convention for "command not found".
@@ -152,70 +222,22 @@ fn child_main(command: &Command, slave: OwnedFd) -> ! {
     if raw > 2 {
         nix::unistd::close(slave).unwrap_or_else(|e| fail(e));
     }
-    if let Some(cwd) = &command.cwd {
-        let path = CString::new(cwd.as_os_str().as_bytes()).unwrap_or_default();
+    if let Some(cwd) = &exec.cwd {
         // SAFETY: the path is a valid C string.
-        if unsafe { nix::libc::chdir(path.as_ptr()) } != 0 {
+        if unsafe { nix::libc::chdir(cwd.as_ptr()) } != 0 {
             fail(Errno::ENOENT);
         }
     }
-    let program = cstring(&command.program);
-    let mut argv = Vec::with_capacity(command.args.len() + 1);
-    argv.push(program.clone());
-    for arg in &command.args {
-        argv.push(cstring(arg));
-    }
-    let mut envp: Vec<CString> = std::env::vars_os()
-        .map(|(key, value)| {
-            let mut bytes = key.as_bytes().to_vec();
-            bytes.push(b'=');
-            bytes.extend_from_slice(value.as_bytes());
-            CString::new(bytes).unwrap_or_default()
-        })
-        .collect();
-    // The command's own variables override the inherited ones, and
-    // TERM/COLORTERM describe poocha.
-    let mut extra = command.env.clone();
-    extra.push((OsString::from("TERM"), OsString::from("poocha")));
-    extra.push((OsString::from("COLORTERM"), OsString::from("truecolor")));
-    for (key, value) in &extra {
-        let mut bytes = key.as_bytes().to_vec();
-        bytes.push(b'=');
-        bytes.extend_from_slice(value.as_bytes());
-        let entry = CString::new(bytes).unwrap_or_default();
-        let prefix = format!("{}=", key.to_string_lossy());
-        envp.retain(|e| !e.to_bytes().starts_with(prefix.as_bytes()));
-        envp.push(entry);
-    }
-    exec_with_path(&program, &argv, &envp).unwrap_or_else(|e| fail(e));
-}
-
-/// Runs `execve` with a PATH search, like `execvp`. `execvpe` is a
-/// glibc extension and does not exist on macOS. Never returns on
-/// success; returns the last error otherwise.
-fn exec_with_path(
-    program: &CString,
-    argv: &[CString],
-    envp: &[CString],
-) -> Result<std::convert::Infallible, Errno> {
-    let bytes = program.as_bytes();
-    if bytes.contains(&b'/') {
-        return execve(program, argv, envp);
-    }
-    let mut last = Errno::ENOENT;
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(std::ffi::OsStr::from_bytes(bytes));
-        let candidate = CString::new(candidate.as_os_str().as_bytes()).unwrap_or_default();
-        match execve(&candidate, argv, envp) {
+    for candidate in &exec.candidates {
+        match execve(candidate, &exec.argv, &exec.envp) {
             // PATH errors: try the next directory.
-            Err(Errno::ENOENT) | Err(Errno::EACCES) | Err(Errno::ENOEXEC) => {
-                last = Errno::ENOENT;
-            }
-            result => return result,
+            Err(Errno::ENOENT) | Err(Errno::EACCES) | Err(Errno::ENOEXEC) => {}
+            // Other errors: exec is not possible. Exit.
+            Err(other) => fail(other),
+            Ok(done) => match done {},
         }
     }
-    Err(last)
+    fail(Errno::ENOENT);
 }
 
 fn cstring(value: &OsString) -> CString {
