@@ -113,8 +113,8 @@ of truth. These are the key points:
 
 ## Code organization
 
-The workspace has one crate now. The PRD section "Crate layout" shows
-the target layout:
+The workspace has all crates of the target layout now. The PRD
+section "Crate layout" shows the target layout:
 
 ```
 poocha-core      parser, grid, scrollback, modes (no UI, no I/O, no threads)
@@ -170,6 +170,19 @@ How the core works:
   `parser/utf8.rs` come from Ghostty. Each has the MIT header and the
   Ghostty commit. Keep the header when you change these files.
 
+`crates/poocha` (the binary) has these modules:
+
+- `app.rs` — the event loop, the windows, the tabs, the panes, and
+  the keybinding matcher (`match_action`).
+- `layout.rs` — the split-tree layout model for panes. It is pure:
+  no winit types and no GPU types, with unit tests.
+- `tabs.rs` — the tab strip model. Each tab owns one split tree.
+  It is pure, with unit tests.
+- `pane.rs` — one pane: a terminal state, its PTY, and its reader
+  and writer threads. It tracks the shell working directory (OSC 7).
+- `main.rs`, `base64.rs`, `paths.rs` — startup, base64 for OSC 52,
+  and config paths.
+
 ## Milestones
 
 The PRD section "Build order" sets milestones M0–M3 for release 1.
@@ -198,13 +211,13 @@ crates/poocha-pty/           the PTY layer (nix on Unix, ConPTY on Windows)
 crates/poocha-font/          fonts: skrifa, harfrust, zeno, the embedded font
 crates/poocha-render/        the wgpu renderer: atlas, quads, off-screen pass
 crates/poocha-window/        the winit layer: window, key and mouse encoding
-crates/poocha-ui/            the egui UI: overlays, dialogs, IME preedit
+crates/poocha-ui/            the egui UI: tab bar, overlays, dialogs, IME preedit
 crates/poocha-config/        the config file layer (basic M2 config)
-crates/poocha/               the binary: wires all crates, threads, crash hook
+crates/poocha/               the binary: windows, tabs, splits, panes, threads, crash hook
 benchmarks/                  protocol, scripts, and benchmark results
 terminfo/                    the poocha terminfo source
 .github/workflows/ci.yml     CI for Linux, macOS, and Windows
-documents/                   PRD.md, analyses, M1 notes, M2 spike results
+documents/                   PRD.md, analyses, M1 notes, M2 spikes, M3 notes
 .gitignore                   standard Rust/Cargo ignores, plus cargo mutants output
 ```
 
@@ -217,6 +230,11 @@ documents/                   PRD.md, analyses, M1 notes, M2 spike results
   renders text. The Windows build compiles
   (`cargo check --target x86_64-pc-windows-msvc`). macOS and Windows
   manual runs are still open.
+- M3-A (windowing) is done on Linux: one process owns many OS
+  windows, each window has tabs, and each tab has splits. The default
+  keybindings, the design decisions, and the follow-ups are in
+  `documents/m3-notes.md`. macOS and Windows manual runs of the new
+  windowing are still open.
 - The M2 crates: `poocha-config`, `poocha-pty`, `poocha-font`,
   `poocha-render`, `poocha-window`, `poocha-ui`, and the binary
   `poocha`. poocha-core got mouse modes (1000/1002/1003, SGR 1006)
@@ -279,6 +297,10 @@ code. Write code comments in Simplified Technical English (see
 The M1 test suite has 70 tests. It covers the parser, grid,
 scrollback, modes, command blocks, protocol handlers, terminfo,
 deterministic random input, and one vttest screen.
+
+The binary and poocha-ui have unit tests for the M3-A windowing: the
+split tree, the tab strip, the tab bar geometry, and the keybinding
+matcher.
 
 The core library has no I/O and no threads. Test code can use I/O.
 The vttest harness uses a Unix-only PTY through the audited `nix`

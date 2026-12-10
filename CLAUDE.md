@@ -58,7 +58,7 @@ poocha is a terminal emulator. The PRD is the source of truth. These are the key
 - **PTY:** poocha's own thin PTY layer. Unix: `rustix` or `nix`. Windows: ConPTY. Build the system ConPTY path first. Bundle ConPTY only after a license check.
 - **Process model:** one process can own many OS windows. Each new launch starts a new process. Window creation goes through one internal function.
 - **Scope:** release 1 is public after M3. Later features come in groups, based on user feedback (PRD section "Releases"). The PRD section "Build order" sets milestones M0–M3. Features 10, 34, 37, 39, and 44 are rejected.
-- **Current milestone:** M2 is done on Linux. The binary opens a window, runs the shell, and renders text. The Windows build compiles. macOS and Windows manual runs are still open. M3 is next (daily use: tabs, splits, shell integration, command blocks, settings GUI, installers).
+- **Current milestone:** M2 is done on Linux. M3-A (windowing) is done on Linux: one process owns many OS windows, each window has tabs, each tab has splits. The keybindings, design decisions, and follow-ups are in `documents/m3-notes.md`. macOS and Windows manual runs are still open. Next in M3: shell integration, command blocks in the UI, settings GUI, installers.
 - **Security rule:** never send untrusted text back to the shell in a reply sequence. Example: do not report a window title that a program set.
 - **Platforms in development:** Linux, macOS, and Windows get equal priority from the start. CI builds and tests all three.
 - **Settings:** a plain text config file and a settings GUI. Syntax: `key = value`, one setting on each line, `#` comments on their own lines, repeated keys for lists.
@@ -85,12 +85,13 @@ Other open items: the performance target numbers (after the M0 benchmark). The o
 
 ## Current state
 
-M0 setup is done except task 7. M2 is done on Linux:
+M0 setup is done except task 7. M2 is done on Linux. M3-A (windowing) is done on Linux:
 
 - The Rust toolchain is installed on this machine (rustup, channel stable, with clippy and rustfmt). `rust-toolchain.toml` pins it. If `cargo` is not on PATH, run `source ~/.cargo/env` first.
 - All crates exist: `poocha-core`, `poocha-pty`, `poocha-font`, `poocha-render`, `poocha-window`, `poocha-ui`, `poocha-config`, and the binary `poocha`.
 - `crates/poocha-core` has the parser, grid, scrollback, modes, mouse modes (1000/1002/1003, SGR 1006), OSC 52, command-block tracking, protocol handlers, terminfo, tests, and throughput example. The library has no I/O and no threads.
 - The M2 layers: `poocha-pty` (nix on Unix, ConPTY on Windows), `poocha-font` (skrifa + harfrust + zeno, embedded JetBrains Mono Nerd Font), `poocha-render` (wgpu, glyph atlas, off-screen pass), `poocha-window` (winit, key and mouse encoding), `poocha-ui` (egui overlays), `poocha-config` (basic config, live reload), and the binary (threads, clipboard, crash hook).
+- The M3-A windowing: the binary has `layout.rs` (split tree, pure and tested), `tabs.rs` (tab strip, pure and tested), `pane.rs` (one terminal + PTY + threads per pane, OSC 7 working directory), and `app.rs` (multi-window event loop, tabs, splits, keybindings). `poocha-ui` has `tabbar.rs` (28 px tab bar, tested pure geometry). `poocha-render` shares one font library and one atlas per window (`FrameBuilder` is `!Send`). See `documents/m3-notes.md`.
 - M2 decisions: zeno is the rasterizer. The owner decided to keep render-to-texture. egui cannot use the poocha font layer; it draws UI text with its own font stack. Details are in `documents/m2-spikes.md`.
 - Known deviation: M2 renders on the main thread, not on a render thread per window as the PRD sync model says. See `documents/m2-spikes.md` for the follow-up.
 - The local checks pass: the full workspace test suite, clippy, and rustfmt. The Windows build compiles (`cargo check --target x86_64-pc-windows-msvc`). macOS and Windows manual runs are open owner work.
