@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poocha_config::{Config, ConfigError, load};
 use poocha_core::terminal::{
-    Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking, Row,
-    ScreenKind, Terminal, TerminalEvent,
+    BlockTracker, Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking,
+    Row, ScreenKind, Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
 use poocha_ui::tabbar::{self, TabBarAction, TabBarItem};
@@ -328,7 +328,8 @@ impl WindowEntry {
     /// Toggles the collapse of the block under the window pixel
     /// position, when the position is in the stripe zone of a pane
     /// (the first `STRIPE_ZONE_WIDTH` pixels). Returns true when a
-    /// block toggled. Primary screen only.
+    /// block toggled. Primary screen only. Skips the open block while
+    /// it has no output rows (see `skip_empty_open_block`).
     fn toggle_block_at(&self, x: f64, y: f64) -> bool {
         let Some((pane_id, rect)) = self.pane_at(x, y) else {
             return false;
@@ -352,6 +353,9 @@ impl WindowEntry {
         let Some(id) = block_id_at(&snapshot.rows, cell_row) else {
             return false;
         };
+        if skip_empty_open_block(terminal.blocks(), id, cursor_absolute(&terminal)) {
+            return false;
+        }
         let collapsed = terminal
             .blocks()
             .get(id)
@@ -817,9 +821,10 @@ impl App {
     }
 
     /// Toggles the collapse of the block that owns the cursor row of
-    /// the focused pane. No block on the cursor row: no-op. Follows
-    /// the `scroll_focused` pattern: lock, act, drop the lock, then
-    /// request a redraw.
+    /// the focused pane. No block on the cursor row: no-op. Skips the
+    /// open block while it has no output rows (see
+    /// `skip_empty_open_block`). Follows the `scroll_focused` pattern:
+    /// lock, act, drop the lock, then request a redraw.
     fn toggle_collapse(&mut self, window: WindowId) {
         let Some(entry) = self.windows.get_mut(&window) else {
             return;
@@ -831,7 +836,13 @@ impl App {
             let mut terminal = pane.terminal.lock().expect("terminal mutex");
             let snapshot = terminal.snapshot();
             match cursor_block(&snapshot) {
-                Some(id) => {
+                Some(id)
+                    if !skip_empty_open_block(
+                        terminal.blocks(),
+                        id,
+                        cursor_absolute(&terminal),
+                    ) =>
+                {
                     let collapsed = terminal
                         .blocks()
                         .get(id)
@@ -840,7 +851,7 @@ impl App {
                     keep_command_row_visible(&mut terminal, id);
                     result
                 }
-                None => false,
+                _ => false,
             }
         };
         if toggled {
@@ -1339,7 +1350,6 @@ impl ApplicationHandler<PoochaEvent> for App {
                 let mods = core_mods(entry.mods);
                 match button_state {
                     ElementState::Pressed => {
-                        entry.pressed = Some(core);
                         // A left press focuses the pane under the
                         // cursor.
                         if core == CoreMouseButton::Left
@@ -1354,14 +1364,24 @@ impl ApplicationHandler<PoochaEvent> for App {
                         if core == CoreMouseButton::Left
                             && entry.toggle_block_at(entry.cursor_pos.0, entry.cursor_pos.1)
                         {
+                            // The stripe consumed the press. Do not
+                            // set `pressed`: the drag path must not
+                            // report motion, and the release must not
+                            // go to the program (it never saw the
+                            // press).
                             entry.window.request_redraw();
                         } else {
+                            entry.pressed = Some(core);
                             entry.send_mouse(MouseEventKind::Press, core, mods);
                         }
                     }
                     ElementState::Released => {
-                        entry.pressed = None;
-                        entry.send_mouse(MouseEventKind::Release, core, mods);
+                        // Send the release only when the press went to
+                        // the program. A stripe-consumed press left
+                        // `pressed` empty, so its release is dropped.
+                        if entry.pressed.take() == Some(core) {
+                            entry.send_mouse(MouseEventKind::Release, core, mods);
+                        }
                     }
                 }
             }
@@ -1504,6 +1524,38 @@ const MARKER_SIZE: f32 = 6.0;
 /// out of range or has no block.
 fn block_id_at(rows: &[Row], cell_row: usize) -> Option<u64> {
     rows.get(cell_row).and_then(|row| row.block_id)
+}
+
+/// The cursor row as an absolute history row (the same space as
+/// `CommandBlock::command_row`).
+fn cursor_absolute(terminal: &Terminal) -> usize {
+    terminal.scrollback().total_pushed() + terminal.screens().active().cursor().row
+}
+
+/// True when a collapse toggle must skip the block (feature 57): the
+/// block is the open block and it has no output rows yet. The open
+/// block without output is the live prompt (empty or with a command
+/// still in edit) or a command that did not print. Collapsing it
+/// does nothing visible, and the collapsed flag would hide the
+/// output that arrives later. `cursor_absolute` is the cursor row in
+/// absolute history rows (see `cursor_absolute`).
+fn skip_empty_open_block(blocks: &BlockTracker, id: u64, cursor_absolute: usize) -> bool {
+    if blocks.open_id() != Some(id) {
+        return false;
+    }
+    let Some(block) = blocks.get(id) else {
+        return false;
+    };
+    // No output start: the command did not run yet (the prompt is
+    // empty or in edit). The input can wrap below the command row,
+    // so only the missing output start proves "no output" here.
+    if block.start_time_ms.is_none() {
+        return true;
+    }
+    // Output started: the rows below the command row are the output.
+    // The cursor sits below the command row only when output moved
+    // it there.
+    cursor_absolute <= block.command_row
 }
 
 /// The block under the cursor in a snapshot: the nearest block row at
@@ -2013,6 +2065,35 @@ mod tests {
         let rows = vec![Row::new(4)];
         assert_eq!(block_id_at(&rows, 1), None);
         assert_eq!(block_id_at(&[], 0), None);
+    }
+
+    #[test]
+    fn toggle_skips_the_empty_open_block() {
+        let mut blocks = BlockTracker::default();
+        let id = blocks.prompt_start(3);
+        // The prompt is empty or in edit: skip, also when the input
+        // wrapped and the cursor sits below the command row.
+        assert!(skip_empty_open_block(&blocks, id, 3));
+        assert!(skip_empty_open_block(&blocks, id, 5));
+        // The command runs but printed nothing: the cursor is still
+        // on the command row.
+        blocks.output_start(3, 10, "make".into());
+        assert!(skip_empty_open_block(&blocks, id, 3));
+        // Output moved the cursor below the command row: allow.
+        assert!(!skip_empty_open_block(&blocks, id, 4));
+        // A complete block toggles (open_id is gone).
+        blocks.command_end(20, Some(0));
+        assert!(!skip_empty_open_block(&blocks, id, 3));
+    }
+
+    #[test]
+    fn toggle_skips_only_the_open_block() {
+        let mut blocks = BlockTracker::default();
+        let first = blocks.prompt_start(0);
+        let second = blocks.prompt_start(3);
+        // The interrupted first block is not open: allow.
+        assert!(!skip_empty_open_block(&blocks, first, 3));
+        assert!(skip_empty_open_block(&blocks, second, 3));
     }
 
     /// A terminal with one complete block ("make") and the cursor on
