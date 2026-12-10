@@ -34,6 +34,24 @@ fn collapse_keeps_the_command_row_visible() {
 }
 
 #[test]
+fn snapshot_lists_the_visible_command_rows() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    let first = complete_block(&mut terminal, "one\r\ntwo\r\n");
+    complete_block(&mut terminal, "three\r\n");
+    let snapshot = terminal.snapshot();
+    // Each block marks its command row: row 0 holds "make" (block 1)
+    // and row 3 holds the second "make" (block 2).
+    assert_eq!(snapshot.command_rows, vec![0, 3]);
+    assert!(snapshot.rows[0].text().contains("make"));
+    assert!(snapshot.rows[3].text().contains("make"));
+    // A collapsed block keeps its command row in the list.
+    assert!(terminal.blocks_mut().collapse(first, true));
+    let snapshot = terminal.snapshot();
+    assert_eq!(snapshot.command_rows, vec![0, 1]);
+    assert!(snapshot.rows[1].text().contains("make"));
+}
+
+#[test]
 fn resize_preserves_block_boundaries() {
     let mut terminal = Terminal::new(6, 30, 20);
     let id = complete_block(&mut terminal, "abcdefghijklmno\r\n");
@@ -95,9 +113,24 @@ fn status_without_output_start_is_ignored() {
 #[test]
 fn alternate_screen_does_not_create_blocks() {
     let mut terminal = Terminal::new(6, 30, 20);
+    // A block is open on the primary screen.
+    terminal.feed(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07make\x1b]133;C;cmdline=make\x07\r\n",
+        0,
+    );
     terminal.screens_mut().enter_alternate(true);
     terminal.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make", 0);
-    assert!(terminal.blocks().blocks().is_empty());
+    assert_eq!(terminal.blocks().blocks().len(), 1);
+    // The alternate screen rows carry no block id: a collapsed block
+    // must not hide them, and the app draws no stripes there.
+    assert!(
+        terminal
+            .screens()
+            .active()
+            .cells()
+            .iter()
+            .all(|row| row.block_id.is_none())
+    );
 }
 
 #[test]

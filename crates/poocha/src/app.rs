@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poocha_config::{Config, ConfigError, load};
 use poocha_core::terminal::{
-    Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking, ScreenKind,
-    Terminal, TerminalEvent,
+    Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking, Row,
+    ScreenKind, Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
 use poocha_ui::tabbar::{self, TabBarAction, TabBarItem};
@@ -103,6 +103,9 @@ pub enum AppAction {
     /// Scrolls the view so the next prompt row is the top row. Past
     /// the last prompt: back to the live view.
     JumpToNextPrompt,
+    /// Collapses or expands the command block that owns the cursor
+    /// row.
+    ToggleCollapse,
 }
 
 /// A scroll target for `App::scroll_focused`.
@@ -123,6 +126,8 @@ enum ScrollDelta {
 /// uses Shift only (page) or Ctrl+Shift (top and bottom), so shells
 /// keep plain PageUp, Home, and End. Prompt jumps use the command
 /// modifier with Up and Down, so shells keep the plain cursor keys.
+/// Block collapse uses Ctrl+Shift+X only (no logo variant), so macOS
+/// keeps Cmd+X for the programs.
 pub fn match_action(key: &KeyEvent, mods: &WinMods) -> Option<AppAction> {
     match_logical_key(&key.logical_key, mods)
 }
@@ -161,6 +166,9 @@ fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppA
                 }
                 if text == "[" || text == "{" {
                     return Some(AppAction::PrevPane);
+                }
+                if text.eq_ignore_ascii_case("x") {
+                    return Some(AppAction::ToggleCollapse);
                 }
             }
             None
@@ -317,6 +325,42 @@ impl WindowEntry {
         }
     }
 
+    /// Toggles the collapse of the block under the window pixel
+    /// position, when the position is in the stripe zone of a pane
+    /// (the first `STRIPE_ZONE_WIDTH` pixels). Returns true when a
+    /// block toggled. Primary screen only.
+    fn toggle_block_at(&self, x: f64, y: f64) -> bool {
+        let Some((pane_id, rect)) = self.pane_at(x, y) else {
+            return false;
+        };
+        let metrics = self.frame.metrics();
+        let tab_bar = tab_bar_height(self);
+        let local_x = x as f32 - rect.x as f32 * metrics.cell_width;
+        if local_x < 0.0 || local_x >= STRIPE_ZONE_WIDTH {
+            return false;
+        }
+        let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
+        let cell_row = ((y as f32 - origin_y).max(0.0) / metrics.cell_height) as usize;
+        let Some(pane) = self.panes.get(&pane_id) else {
+            return false;
+        };
+        let mut terminal = pane.terminal.lock().expect("terminal mutex");
+        if terminal.screens().active_kind() != ScreenKind::Primary {
+            return false;
+        }
+        let snapshot = terminal.snapshot();
+        let Some(id) = block_id_at(&snapshot.rows, cell_row) else {
+            return false;
+        };
+        let collapsed = terminal
+            .blocks()
+            .get(id)
+            .is_some_and(|block| block.collapsed);
+        let result = terminal.blocks_mut().collapse(id, !collapsed);
+        keep_command_row_visible(&mut terminal, id);
+        result
+    }
+
     /// Handles one wheel event. `lines` is the mouse-event count for
     /// the program path; `scroll_lines` is the view scroll amount
     /// (3 lines per wheel notch, or the accumulated pixel lines of a
@@ -377,7 +421,23 @@ impl WindowEntry {
             let Some(pane) = self.panes.get_mut(pane_id) else {
                 continue;
             };
-            let snapshot = pane.terminal.lock().expect("terminal mutex").snapshot();
+            // One lock for the snapshot and the block states of the
+            // visible rows.
+            let (snapshot, block_status) = {
+                let terminal = pane.terminal.lock().expect("terminal mutex");
+                let snapshot = terminal.snapshot();
+                // The exit status of each block that owns a visible
+                // row. A missing block counts as running (gray).
+                let mut status = HashMap::new();
+                for row in &snapshot.rows {
+                    if let Some(id) = row.block_id {
+                        status.entry(id).or_insert_with(|| {
+                            terminal.blocks().get(id).and_then(|b| b.exit_status)
+                        });
+                    }
+                }
+                (snapshot, status)
+            };
             let origin = (
                 rect.x as f32 * metrics.cell_width,
                 tab_bar + rect.y as f32 * metrics.cell_height,
@@ -387,12 +447,49 @@ impl WindowEntry {
                 // scrolled-up view, or a collapsed block row).
                 ime_area = Some((origin, snapshot.cursor.col, snapshot.cursor.row));
             }
-            quads.extend(pane.frame.build(
+            let mut pane_quads = pane.frame.build(
                 &snapshot,
                 &self.theme,
                 *pane_id == focused && snapshot.cursor_visible,
                 origin,
-            ));
+            );
+            // Block decorations (features 56/57): a stripe at the
+            // pane's left edge for every row a block owns, and a
+            // collapse marker on each visible command row. The stripe
+            // overlays the left edge of the first cell.
+            for (index, row) in snapshot.rows.iter().enumerate() {
+                let Some(id) = row.block_id else {
+                    continue;
+                };
+                let Some(status) = block_status.get(&id) else {
+                    continue;
+                };
+                pane_quads.push(pane.frame.solid_quad(
+                    origin.0,
+                    origin.1 + index as f32 * metrics.cell_height,
+                    STRIPE_WIDTH,
+                    metrics.cell_height,
+                    stripe_color(*status),
+                ));
+            }
+            for &index in &snapshot.command_rows {
+                let Some(id) = snapshot.rows[index].block_id else {
+                    continue;
+                };
+                let Some(status) = block_status.get(&id) else {
+                    continue;
+                };
+                pane_quads.push(pane.frame.solid_quad(
+                    origin.0 + 1.0,
+                    origin.1
+                        + index as f32 * metrics.cell_height
+                        + (metrics.cell_height - MARKER_SIZE).max(0.0) / 2.0,
+                    MARKER_SIZE,
+                    MARKER_SIZE,
+                    stripe_color(*status),
+                ));
+            }
+            quads.extend(pane_quads);
         }
 
         // One upload path: only the window's main builder feeds the
@@ -715,6 +812,39 @@ impl App {
             AppAction::ScrollToBottom => self.scroll_focused(window, ScrollDelta::Bottom),
             AppAction::JumpToPrevPrompt => self.jump_prompt(window, false),
             AppAction::JumpToNextPrompt => self.jump_prompt(window, true),
+            AppAction::ToggleCollapse => self.toggle_collapse(window),
+        }
+    }
+
+    /// Toggles the collapse of the block that owns the cursor row of
+    /// the focused pane. No block on the cursor row: no-op. Follows
+    /// the `scroll_focused` pattern: lock, act, drop the lock, then
+    /// request a redraw.
+    fn toggle_collapse(&mut self, window: WindowId) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let Some(pane) = entry.focused_pane() else {
+            return;
+        };
+        let toggled = {
+            let mut terminal = pane.terminal.lock().expect("terminal mutex");
+            let snapshot = terminal.snapshot();
+            match cursor_block(&snapshot) {
+                Some(id) => {
+                    let collapsed = terminal
+                        .blocks()
+                        .get(id)
+                        .is_some_and(|block| block.collapsed);
+                    let result = terminal.blocks_mut().collapse(id, !collapsed);
+                    keep_command_row_visible(&mut terminal, id);
+                    result
+                }
+                None => false,
+            }
+        };
+        if toggled {
+            entry.window.request_redraw();
         }
     }
 
@@ -1219,7 +1349,15 @@ impl ApplicationHandler<PoochaEvent> for App {
                         {
                             entry.window.request_redraw();
                         }
-                        entry.send_mouse(MouseEventKind::Press, core, mods);
+                        // A left press in the stripe zone toggles the
+                        // block; the program does not see the click.
+                        if core == CoreMouseButton::Left
+                            && entry.toggle_block_at(entry.cursor_pos.0, entry.cursor_pos.1)
+                        {
+                            entry.window.request_redraw();
+                        } else {
+                            entry.send_mouse(MouseEventKind::Press, core, mods);
+                        }
                     }
                     ElementState::Released => {
                         entry.pressed = None;
@@ -1350,6 +1488,81 @@ impl ApplicationHandler<PoochaEvent> for App {
 /// pixels.
 fn tab_bar_height(entry: &WindowEntry) -> f32 {
     tabbar::BAR_HEIGHT * entry.window.scale_factor() as f32
+}
+
+/// The width of the block stripe in pixels.
+const STRIPE_WIDTH: f32 = 3.0;
+/// The width of the click zone at the left edge of a pane. A left
+/// press in this zone toggles the block of the row. The zone belongs
+/// to poocha: it overlays the left edge of the first cell (the text
+/// keeps its origin).
+const STRIPE_ZONE_WIDTH: f32 = 8.0;
+/// The size of the collapse marker square in pixels.
+const MARKER_SIZE: f32 = 6.0;
+
+/// The block id of a visible snapshot row, or `None` when the row is
+/// out of range or has no block.
+fn block_id_at(rows: &[Row], cell_row: usize) -> Option<u64> {
+    rows.get(cell_row).and_then(|row| row.block_id)
+}
+
+/// The block under the cursor in a snapshot: the nearest block row at
+/// or above the cursor row. The fallback above the cursor covers two
+/// cases: the cursor sits on an empty row below the output of a
+/// running command (the row has no block id), or the cursor is hidden
+/// inside a collapsed block (its command row is the visible row right
+/// above the cursor's insertion point). When the view is scrolled up
+/// the cursor is off-view; the block of the top visible row is the
+/// target, so the key always gives visible feedback. Returns `None`
+/// on the alternate screen and when no row with a block is found.
+fn cursor_block(snapshot: &poocha_core::terminal::Snapshot) -> Option<u64> {
+    if snapshot.screen != ScreenKind::Primary {
+        return None;
+    }
+    if !snapshot.cursor_visible && snapshot.view_offset != 0 {
+        return block_id_at(&snapshot.rows, 0);
+    }
+    let top = if snapshot.cursor_visible {
+        snapshot.cursor.row
+    } else {
+        snapshot.cursor.row.checked_sub(1)?
+    };
+    (0..=top)
+        .rev()
+        .find_map(|row| block_id_at(&snapshot.rows, row))
+}
+
+/// After a collapse: when the block's command row is outside the
+/// view, scroll so it becomes the top row. Keeps the collapsed block
+/// reachable for the next click or key press. Does nothing on expand
+/// or when the command row is already visible.
+fn keep_command_row_visible(terminal: &mut Terminal, id: u64) {
+    let Some(block) = terminal.blocks().get(id) else {
+        return;
+    };
+    if !block.collapsed {
+        return;
+    }
+    let dropped = terminal.scrollback().total_pushed() - terminal.scrollback().len();
+    let Some(combined) = block.command_row.checked_sub(dropped) else {
+        // The command row fell out of the scrollback.
+        return;
+    };
+    let top = terminal.top_visible_row();
+    let rows = terminal.size().rows;
+    if combined < top || combined >= top + rows {
+        terminal.scroll_to_top_row(combined);
+    }
+}
+
+/// The stripe color of a block: gray while it runs, green on exit
+/// status 0, red on any other status.
+fn stripe_color(exit_status: Option<i32>) -> [f32; 4] {
+    match exit_status {
+        None => rgba(128, 128, 128),
+        Some(0) => rgba(80, 200, 80),
+        Some(_) => rgba(220, 60, 60),
+    }
 }
 
 /// Builds the command for a new pane: the user's shell in `cwd`, with
@@ -1753,6 +1966,146 @@ mod tests {
             match_logical_key(&named(NamedKey::ArrowDown), &WinMods::default()),
             None
         );
+    }
+
+    #[test]
+    fn ctrl_shift_x_toggles_collapse() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('x'), &mods),
+            Some(AppAction::ToggleCollapse)
+        );
+        // Shift changes the logical key: Ctrl+Shift+X is "X".
+        assert_eq!(
+            match_logical_key(&character('X'), &mods),
+            Some(AppAction::ToggleCollapse)
+        );
+    }
+
+    #[test]
+    fn plain_x_and_ctrl_x_are_not_actions() {
+        // The shell keeps plain x and Ctrl+X.
+        assert_eq!(
+            match_logical_key(&character('x'), &WinMods::default()),
+            None
+        );
+        let mods = WinMods {
+            ctrl: true,
+            ..WinMods::default()
+        };
+        assert_eq!(match_logical_key(&character('x'), &mods), None);
+    }
+
+    #[test]
+    fn block_id_at_returns_the_row_block() {
+        let mut rows = vec![Row::new(4), Row::new(4), Row::new(4)];
+        rows[1].block_id = Some(7);
+        assert_eq!(block_id_at(&rows, 1), Some(7));
+        assert_eq!(block_id_at(&rows, 0), None);
+    }
+
+    #[test]
+    fn block_id_at_out_of_range_is_none() {
+        let rows = vec![Row::new(4)];
+        assert_eq!(block_id_at(&rows, 1), None);
+        assert_eq!(block_id_at(&[], 0), None);
+    }
+
+    /// A terminal with one complete block ("make") and the cursor on
+    /// the given state. With `second_prompt` the shell drew the next
+    /// prompt; otherwise the command still runs.
+    fn block_terminal(second_prompt: bool) -> Terminal {
+        let mut terminal = Terminal::new(6, 30, 20);
+        terminal.feed(b"\x1b]133;A\x07$ ", 0);
+        terminal.feed(b"\x1b]133;B\x07make", 1);
+        terminal.feed(b"\x1b]133;C;cmdline=make\x07\r\nout\r\n", 10);
+        if second_prompt {
+            terminal.feed(b"\x1b]133;D;0\x07", 30);
+            terminal.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07", 40);
+        }
+        terminal
+    }
+
+    #[test]
+    fn cursor_block_finds_the_block_of_the_cursor_row() {
+        let terminal = block_terminal(true);
+        let snapshot = terminal.snapshot();
+        // The cursor sits on the command row of the second block
+        // (the new prompt).
+        let id = cursor_block(&snapshot).expect("cursor block");
+        assert_eq!(id, terminal.blocks().blocks()[1].id);
+    }
+
+    #[test]
+    fn cursor_block_climbs_from_an_empty_row() {
+        // The command still runs: the cursor sits on an empty row
+        // below the output. The row has no block id; the block above
+        // is the target.
+        let terminal = block_terminal(false);
+        let snapshot = terminal.snapshot();
+        assert_eq!(
+            snapshot.rows[snapshot.cursor.row].block_id, None,
+            "the cursor row is empty"
+        );
+        assert_eq!(
+            cursor_block(&snapshot),
+            Some(terminal.blocks().blocks()[0].id)
+        );
+    }
+
+    #[test]
+    fn cursor_block_finds_a_collapsed_block_around_the_cursor() {
+        let mut terminal = Terminal::new(6, 30, 20);
+        terminal.feed(b"\x1b]133;A\x07$ ", 0);
+        terminal.feed(b"\x1b]133;B\x07make", 1);
+        // No trailing newline: the cursor stays on the output row,
+        // so the collapse hides the cursor row.
+        terminal.feed(b"\x1b]133;C;cmdline=make\x07\r\nout", 10);
+        let id = terminal.blocks().blocks()[0].id;
+        assert!(terminal.blocks_mut().collapse(id, true));
+        let snapshot = terminal.snapshot();
+        assert!(!snapshot.cursor_visible);
+        // The cursor is hidden inside the collapsed block; the block
+        // is still the toggle target.
+        assert_eq!(cursor_block(&snapshot), Some(id));
+    }
+
+    #[test]
+    fn cursor_block_uses_the_top_row_on_a_scrolled_view() {
+        let mut terminal = block_terminal(true);
+        // Fill the scrollback, then scroll the view to the top: the
+        // top visible row is the first block's command row.
+        for index in 0..10 {
+            terminal.feed(format!("line{index}\r\n").as_bytes(), 50);
+        }
+        terminal.scroll_view(-20);
+        let snapshot = terminal.snapshot();
+        assert!(snapshot.view_offset > 0);
+        assert!(!snapshot.cursor_visible);
+        assert_eq!(
+            cursor_block(&snapshot),
+            Some(terminal.blocks().blocks()[0].id)
+        );
+    }
+
+    #[test]
+    fn cursor_block_is_none_on_the_alternate_screen() {
+        let mut terminal = block_terminal(false);
+        terminal.screens_mut().enter_alternate(true);
+        let snapshot = terminal.snapshot();
+        assert_eq!(cursor_block(&snapshot), None);
+    }
+
+    #[test]
+    fn cursor_block_is_none_without_blocks() {
+        let mut terminal = Terminal::new(6, 30, 20);
+        terminal.feed(b"plain\r\n", 0);
+        let snapshot = terminal.snapshot();
+        assert_eq!(cursor_block(&snapshot), None);
     }
 
     #[test]

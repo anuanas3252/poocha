@@ -71,6 +71,9 @@ pub struct Snapshot {
     pub scrollback_rows: usize,
     /// Lines the view is scrolled up. 0 = live view at the bottom.
     pub view_offset: usize,
+    /// The indexes in `rows` of the rows that are the command row of
+    /// their block. The app draws the collapse marker on these rows.
+    pub command_rows: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -446,7 +449,12 @@ impl Terminal {
         let options = PrintOptions {
             style: &style,
             hyperlink,
-            block_id: self.blocks.open_id(),
+            // The alternate screen makes no blocks.
+            block_id: if is_primary {
+                self.blocks.open_id()
+            } else {
+                None
+            },
             insert,
             wraparound,
         };
@@ -540,7 +548,7 @@ impl Terminal {
         };
         let screen_rows = screen.cells().len();
         let cursor_absolute = scrollback_len + screen.cursor().row;
-        let (rows, cursor_row, cursor_visible) = if offset == 0 {
+        let (rows, cursor_row, cursor_visible, command_rows) = if offset == 0 {
             // Fast path: the live screen only, no scrollback rows.
             let iter = screen
                 .cells()
@@ -582,22 +590,25 @@ impl Terminal {
             modes: self.modes,
             scrollback_rows: scrollback_len,
             view_offset: offset,
+            command_rows,
         }
     }
 
     /// Copies the visible rows and remaps the cursor into the
     /// filtered list. `absolute` is the combined index of a row:
     /// scrollback row 0 is 0, screen row r is scrollback_len + r.
+    /// Also collects the visible indexes of the block command rows.
     fn collect_rows<'a>(
         &self,
         iter: impl Iterator<Item = (usize, &'a Row)>,
         capacity: usize,
         cursor_absolute: usize,
         dropped: usize,
-    ) -> (Vec<Row>, usize, bool) {
+    ) -> (Vec<Row>, usize, bool, Vec<usize>) {
         let mut rows = Vec::with_capacity(capacity);
         let mut cursor_row = 0;
         let mut cursor_visible = false;
+        let mut command_rows = Vec::new();
         for (absolute, row) in iter {
             let visible = self.row_visible(row, absolute, dropped);
             if absolute == cursor_absolute {
@@ -605,10 +616,17 @@ impl Terminal {
                 cursor_visible = visible;
             }
             if visible {
+                let is_command_row = row
+                    .block_id
+                    .and_then(|id| self.blocks.get(id))
+                    .is_some_and(|block| block.command_row == absolute + dropped);
+                if is_command_row {
+                    command_rows.push(rows.len());
+                }
                 rows.push(row.clone());
             }
         }
-        (rows, cursor_row, cursor_visible)
+        (rows, cursor_row, cursor_visible, command_rows)
     }
 
     /// True when a row is in the snapshot: rows of a collapsed block

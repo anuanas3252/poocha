@@ -430,6 +430,22 @@ impl FrameBuilder {
         }
     }
 
+    /// A solid-color quad at the given pixel rect. Uses the atlas
+    /// white pixel as the texture, so the quad draws as one flat
+    /// color. Use it for app-side decorations (block stripes).
+    pub fn solid_quad(&self, x: f32, y: f32, width: f32, height: f32, color: [f32; 4]) -> Quad {
+        let (u, v) = self.white_uv();
+        Quad {
+            x,
+            y,
+            width,
+            height,
+            u,
+            v,
+            color,
+        }
+    }
+
     fn line_thickness(&self) -> u32 {
         (self.metrics.cell_height / 18.0).ceil().max(1.0) as u32
     }

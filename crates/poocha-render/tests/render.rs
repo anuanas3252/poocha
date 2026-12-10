@@ -149,6 +149,27 @@ fn inverse_swaps_the_colors() {
 }
 
 #[test]
+fn solid_quad_uses_the_atlas_white_pixel() {
+    let mut builder = builder();
+    let quad = builder.solid_quad(10.0, 20.0, 30.0, 40.0, rgba(1, 2, 3));
+    // The quad keeps the given rect and color.
+    assert_eq!(quad.x, 10.0);
+    assert_eq!(quad.y, 20.0);
+    assert_eq!(quad.width, 30.0);
+    assert_eq!(quad.height, 40.0);
+    assert_eq!(quad.color, rgba(1, 2, 3));
+    // The UV is the atlas white pixel: the same UV that a background
+    // quad uses (the red background of SGR 41).
+    let snapshot = snapshot("\x1b[41mA\x1b[0m");
+    let quads = builder.build(&snapshot, &theme(), false, (0.0, 0.0));
+    let background = quads
+        .iter()
+        .find(|quad| quad.color == rgba(204, 0, 0))
+        .expect("red background quad");
+    assert_eq!((quad.u, quad.v), (background.u, background.v));
+}
+
+#[test]
 fn shared_builders_share_the_atlas() {
     let builder = builder();
     let mut a = builder.share();
