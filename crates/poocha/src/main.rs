@@ -5,6 +5,9 @@
 
 mod app;
 mod base64;
+// Tasks 4, 5, and 6 use this module. The app does not use it yet.
+#[allow(dead_code)]
+mod layout;
 mod paths;
 
 use std::process::ExitCode;
