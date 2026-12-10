@@ -261,8 +261,10 @@ fn vim_edits_a_file_and_saves() {
         &terminfo,
         &home,
     );
-    // Vim shows the new-file notice at the bottom line.
-    app.wait_screen("[New File]", Duration::from_secs(10));
+    // Vim shows the new-file notice with the file name at the bottom
+    // line. The notice text differs between Vim builds, so wait for
+    // the file name.
+    app.wait_screen("vim.txt", Duration::from_secs(10));
     app.send(b"iHello poocha vim\x1b");
     std::thread::sleep(Duration::from_millis(300));
     app.pump(Duration::from_millis(300));
