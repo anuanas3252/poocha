@@ -117,7 +117,10 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
         f32(index & 2u),
     );
     out.uv = uv;
-    out.clip_pos = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+    // Flip y: the grid pass draws the texture upright (pixel y=0 is
+    // the top), and NDC y=+1 is the top. Without the flip the grid
+    // is upside down on the surface.
+    out.clip_pos = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
     return out;
 }
 
