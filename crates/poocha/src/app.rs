@@ -15,6 +15,7 @@ use poocha_core::terminal::{
     Row, ScreenKind, Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
+use poocha_ui::blockmenu::{self, BlockMenuAction, BlockMenuData};
 use poocha_ui::tabbar::{self, TabBarAction, TabBarItem};
 use poocha_ui::{ClipboardConsent, ConsentAnswer, EguiLayer, Overlay, PaintContext};
 use poocha_window::winit::application::ApplicationHandler;
@@ -106,6 +107,9 @@ pub enum AppAction {
     /// Collapses or expands the command block that owns the cursor
     /// row.
     ToggleCollapse,
+    /// Opens the block menu for the command block that owns the
+    /// cursor row.
+    OpenBlockMenu,
 }
 
 /// A scroll target for `App::scroll_focused`.
@@ -127,7 +131,8 @@ enum ScrollDelta {
 /// keep plain PageUp, Home, and End. Prompt jumps use the command
 /// modifier with Up and Down, so shells keep the plain cursor keys.
 /// Block collapse uses Ctrl+Shift+X only (no logo variant), so macOS
-/// keeps Cmd+X for the programs.
+/// keeps Cmd+X for the programs. The block menu uses Ctrl+Shift+M
+/// only, so macOS keeps Cmd+M for minimize.
 pub fn match_action(key: &KeyEvent, mods: &WinMods) -> Option<AppAction> {
     match_logical_key(&key.logical_key, mods)
 }
@@ -170,6 +175,9 @@ fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppA
                 if text.eq_ignore_ascii_case("x") {
                     return Some(AppAction::ToggleCollapse);
                 }
+                if text.eq_ignore_ascii_case("m") {
+                    return Some(AppAction::OpenBlockMenu);
+                }
             }
             None
         }
@@ -206,6 +214,10 @@ pub struct App {
     config_path: PathBuf,
     config_mtime: Option<SystemTime>,
     start: Instant,
+    /// The app start time in milliseconds since the Unix epoch (the
+    /// wall-clock partner of `start`). The block menu adds the block
+    /// start time (ms since app start) to this value.
+    start_wall_ms: u64,
     last_config_check: Instant,
     windows: HashMap<WindowId, WindowEntry>,
     flags: Vec<(String, String)>,
@@ -234,6 +246,12 @@ struct WindowEntry {
     wheel_pixels: f64,
     /// The pane and the OSC 52 target that wait for user consent.
     consent_target: Option<(PaneId, String)>,
+    /// The open block menu: the pane, the block id, and the menu
+    /// position in egui points.
+    block_menu: Option<(PaneId, u64, (f32, f32))>,
+    /// The app start time in milliseconds since the Unix epoch (a
+    /// copy of `App::start_wall_ms`).
+    start_wall_ms: u64,
     tabs: TabStrip,
     panes: HashMap<PaneId, Pane>,
 }
@@ -365,6 +383,30 @@ impl WindowEntry {
         result
     }
 
+    /// The block menu target at a window pixel position: the pane and
+    /// the block of the row under the cursor. Returns `None` when the
+    /// position is outside every pane, when the pane shows the
+    /// alternate screen, when the program tracks the mouse (the
+    /// program owns the mouse), or when the row has no block.
+    fn block_menu_at(&self, x: f64, y: f64) -> Option<(PaneId, u64)> {
+        let (pane_id, rect) = self.pane_at(x, y)?;
+        let metrics = self.frame.metrics();
+        let tab_bar = tab_bar_height(self);
+        let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
+        let cell_row = ((y as f32 - origin_y).max(0.0) / metrics.cell_height) as usize;
+        let pane = self.panes.get(&pane_id)?;
+        let terminal = pane.terminal.lock().expect("terminal mutex");
+        if terminal.modes().mouse_tracking != MouseTracking::Off {
+            return None;
+        }
+        if terminal.screens().active_kind() != ScreenKind::Primary {
+            return None;
+        }
+        let snapshot = terminal.snapshot();
+        let block_id = block_id_at(&snapshot.rows, cell_row)?;
+        Some((pane_id, block_id))
+    }
+
     /// Handles one wheel event. `lines` is the mouse-event count for
     /// the program path; `scroll_lines` is the view scroll amount
     /// (3 lines per wheel notch, or the accumulated pixel lines of a
@@ -408,9 +450,10 @@ impl WindowEntry {
     }
 
     /// Draws one frame: the panes of the active tab, then the egui
-    /// tab bar and overlay on top. Returns the tab bar action the
-    /// user triggered, if any.
-    fn render_frame(&mut self) -> Option<TabBarAction> {
+    /// tab bar, the overlay, and the block menu on top. Returns the
+    /// tab bar action and the block menu action (pane, block,
+    /// action) the user triggered, if any.
+    fn render_frame(&mut self) -> (Option<TabBarAction>, Option<(PaneId, u64, BlockMenuAction)>) {
         let metrics = self.frame.metrics();
         let (width, height) = self.renderer.size();
         let tab_bar = tab_bar_height(self);
@@ -527,7 +570,7 @@ impl WindowEntry {
             .collect();
         let (width, height) = self.renderer.size();
         let raw = self.window.raw();
-        let (consent, tab_action) = self.egui.run(
+        let (consent, tab_action, menu_action, menu_close) = self.egui.run(
             raw.as_ref(),
             self.renderer.device(),
             self.renderer.queue(),
@@ -536,7 +579,39 @@ impl WindowEntry {
             |ctx| {
                 let tab_action = tabbar::show(ctx, &items);
                 let consent = self.overlay.show(ctx);
-                (consent, tab_action)
+                let mut menu_action = None;
+                let mut menu_close = false;
+                if let Some((pane_id, block_id, pos)) = self.block_menu {
+                    // The menu shows the live block state, so a menu
+                    // that opened on a running command updates when
+                    // the command ends.
+                    let data = self.panes.get(&pane_id).and_then(|pane| {
+                        let terminal = pane.terminal.lock().expect("terminal mutex");
+                        terminal.blocks().get(block_id).map(|block| BlockMenuData {
+                            command: block.command.clone(),
+                            exit_status: block.exit_status,
+                            run_time_ms: block.run_time_ms,
+                            start_time_ms: block
+                                .start_time_ms
+                                .map(|start| self.start_wall_ms.saturating_add(start)),
+                            collapsed: block.collapsed,
+                            failed: block.exit_status.is_some_and(|code| code != 0),
+                        })
+                    });
+                    match data {
+                        Some(data) => {
+                            if let Some(action) = blockmenu::show(ctx, pos, &data) {
+                                menu_action = Some((pane_id, block_id, action));
+                                menu_close = true;
+                            } else if blockmenu::should_close(ctx) {
+                                menu_close = true;
+                            }
+                        }
+                        // The pane or the block is gone: close.
+                        None => menu_close = true,
+                    }
+                }
+                (consent, tab_action, menu_action, menu_close)
             },
         );
         let egui = &mut self.egui;
@@ -573,7 +648,13 @@ impl WindowEntry {
             };
             let _ = writer.send(Terminal::clipboard_reply(&target, &data));
         }
-        tab_action
+        if menu_close {
+            self.block_menu = None;
+            // This frame still drew the menu. Draw once more
+            // without it.
+            self.window.request_redraw();
+        }
+        (tab_action, menu_action)
     }
 }
 
@@ -589,6 +670,10 @@ impl App {
             config_path: paths::config_path(),
             config_mtime: None,
             start: Instant::now(),
+            start_wall_ms: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0),
             last_config_check: Instant::now() - Duration::from_secs(3),
             windows: HashMap::new(),
             flags,
@@ -735,6 +820,8 @@ impl App {
             pressed: None,
             wheel_pixels: 0.0,
             consent_target: None,
+            block_menu: None,
+            start_wall_ms: self.start_wall_ms,
             tabs,
             panes,
         };
@@ -817,6 +904,7 @@ impl App {
             AppAction::JumpToPrevPrompt => self.jump_prompt(window, false),
             AppAction::JumpToNextPrompt => self.jump_prompt(window, true),
             AppAction::ToggleCollapse => self.toggle_collapse(window),
+            AppAction::OpenBlockMenu => self.open_block_menu(window),
         }
     }
 
@@ -893,6 +981,156 @@ impl App {
             }
         }
         entry.window.request_redraw();
+    }
+
+    /// Opens the block menu for the block that owns the cursor row of
+    /// the focused pane (Ctrl+Shift+M). The menu opens at the
+    /// terminal cursor position, or at the pane origin when the
+    /// cursor is not visible. No block on the cursor row: no-op.
+    fn open_block_menu(&mut self, window: WindowId) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let Some(pane) = entry.focused_pane() else {
+            return;
+        };
+        let metrics = entry.frame.metrics();
+        let (width, height) = entry.renderer.size();
+        let tab_bar = tab_bar_height(entry);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let pane_id = entry.tabs.active().tree.focus();
+        let origin = entry
+            .tabs
+            .active()
+            .tree
+            .layout(cols, rows)
+            .into_iter()
+            .find(|(id, _)| *id == pane_id)
+            .map(|(_, rect)| {
+                (
+                    rect.x as f32 * metrics.cell_width,
+                    tab_bar + rect.y as f32 * metrics.cell_height,
+                )
+            });
+        let Some(origin) = origin else {
+            return;
+        };
+        let target = {
+            let terminal = pane.terminal.lock().expect("terminal mutex");
+            let snapshot = terminal.snapshot();
+            cursor_block(&snapshot).map(|block_id| {
+                // The menu opens at the terminal cursor. A hidden
+                // cursor (a scrolled view or a collapsed block row)
+                // puts the menu at the pane origin.
+                let (col, row) = if snapshot.cursor_visible {
+                    (snapshot.cursor.col, snapshot.cursor.row)
+                } else {
+                    (0, 0)
+                };
+                (
+                    block_id,
+                    (
+                        origin.0 + col as f32 * metrics.cell_width,
+                        origin.1 + row as f32 * metrics.cell_height,
+                    ),
+                )
+            })
+        };
+        let Some((block_id, pos)) = target else {
+            return;
+        };
+        // egui works in points; the pixel math above is physical.
+        let scale = entry.window.scale_factor() as f32;
+        entry.block_menu = Some((pane_id, block_id, (pos.0 / scale, pos.1 / scale)));
+        entry.window.request_redraw();
+    }
+
+    /// Runs one block menu action for the window. The menu itself is
+    /// already closed (the render pass closes it on any action).
+    fn run_block_menu_action(
+        &mut self,
+        window: WindowId,
+        pane_id: PaneId,
+        block_id: u64,
+        action: BlockMenuAction,
+    ) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let Some(pane) = entry.panes.get(&pane_id) else {
+            return;
+        };
+        match action {
+            BlockMenuAction::Collapse(collapsed) => {
+                // The Task 5 path, with the same skip rule as the
+                // stripe click and the Ctrl+Shift+X key.
+                let changed = {
+                    let mut terminal = pane.terminal.lock().expect("terminal mutex");
+                    if collapsed
+                        && skip_empty_open_block(
+                            terminal.blocks(),
+                            block_id,
+                            cursor_absolute(&terminal),
+                        )
+                    {
+                        false
+                    } else {
+                        let result = terminal.blocks_mut().collapse(block_id, collapsed);
+                        keep_command_row_visible(&mut terminal, block_id);
+                        result
+                    }
+                };
+                if changed {
+                    entry.window.request_redraw();
+                }
+            }
+            BlockMenuAction::CopyCommand
+            | BlockMenuAction::CopyOutput
+            | BlockMenuAction::CopyBlock
+            | BlockMenuAction::CopyError => {
+                let part = match action {
+                    BlockMenuAction::CopyCommand => BlockPart::Command,
+                    BlockMenuAction::CopyOutput => BlockPart::Output,
+                    BlockMenuAction::CopyBlock => BlockPart::All,
+                    _ => BlockPart::Error,
+                };
+                let text = {
+                    let terminal = pane.terminal.lock().expect("terminal mutex");
+                    block_text(&block_rows(&terminal), block_id, part)
+                };
+                set_clipboard(text);
+            }
+            BlockMenuAction::Rerun => {
+                // The command goes to the pane writer as user input.
+                // It is not a reply sequence, so the untrusted-text
+                // rule does not apply.
+                let command = {
+                    let terminal = pane.terminal.lock().expect("terminal mutex");
+                    terminal
+                        .blocks()
+                        .get(block_id)
+                        .map(|block| block.command.clone())
+                };
+                if let Some(command) = command
+                    && !command.trim().is_empty()
+                {
+                    let _ = pane.writer_tx.send(format!("{command}\n").into_bytes());
+                }
+            }
+            BlockMenuAction::SearchWeb => {
+                let line = {
+                    let terminal = pane.terminal.lock().expect("terminal mutex");
+                    block_text(&block_rows(&terminal), block_id, BlockPart::Output)
+                };
+                if let Some(line) = line.lines().find(|line| !line.trim().is_empty()) {
+                    let url = format!(
+                        "https://www.google.com/search?q={}",
+                        percent_encode(line.trim())
+                    );
+                    open_url(&url);
+                }
+            }
+        }
     }
 
     /// Scrolls the view of the focused pane. Locks the terminal,
@@ -1295,8 +1533,13 @@ impl ApplicationHandler<PoochaEvent> for App {
         // action from the last drawn frame runs the same way.
         let mut action = None;
         let mut tab_action = None;
+        let mut menu_action = None;
         match event {
-            WindowEvent::RedrawRequested => tab_action = entry.render_frame(),
+            WindowEvent::RedrawRequested => {
+                let (tab, menu) = entry.render_frame();
+                tab_action = tab;
+                menu_action = menu;
+            }
             WindowEvent::Resized(size) => {
                 entry.renderer.resize(size.width, size.height);
                 entry.resize_panes(size.width, size.height);
@@ -1308,6 +1551,15 @@ impl ApplicationHandler<PoochaEvent> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if consumed || event.state != ElementState::Pressed {
+                    return;
+                }
+                // Escape closes an open block menu; the terminal does
+                // not see the key.
+                if entry.block_menu.is_some()
+                    && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                {
+                    entry.block_menu = None;
+                    entry.window.request_redraw();
                     return;
                 }
                 if let Some(matched) = match_action(&event, &entry.mods) {
@@ -1350,6 +1602,36 @@ impl ApplicationHandler<PoochaEvent> for App {
                 let mods = core_mods(entry.mods);
                 match button_state {
                     ElementState::Pressed => {
+                        // A right press opens the block menu when the
+                        // row under the cursor belongs to a block. The
+                        // menu consumes the press: the program does
+                        // not see it. With no menu target (the program
+                        // tracks the mouse, the alternate screen is
+                        // active, or the row has no block) the press
+                        // follows the normal path, and an open menu
+                        // closes.
+                        if core == CoreMouseButton::Right {
+                            if let Some((pane_id, block_id)) =
+                                entry.block_menu_at(entry.cursor_pos.0, entry.cursor_pos.1)
+                            {
+                                // egui works in points; `cursor_pos`
+                                // is physical pixels.
+                                let scale = entry.window.scale_factor() as f32;
+                                entry.block_menu = Some((
+                                    pane_id,
+                                    block_id,
+                                    (
+                                        entry.cursor_pos.0 as f32 / scale,
+                                        entry.cursor_pos.1 as f32 / scale,
+                                    ),
+                                ));
+                                entry.window.request_redraw();
+                                return;
+                            }
+                            if entry.block_menu.take().is_some() {
+                                entry.window.request_redraw();
+                            }
+                        }
                         // A left press focuses the pane under the
                         // cursor.
                         if core == CoreMouseButton::Left
@@ -1480,6 +1762,9 @@ impl ApplicationHandler<PoochaEvent> for App {
         }
         if let Some(tab_action) = tab_action {
             self.run_tab_action(event_loop, window_id, tab_action);
+        }
+        if let Some((pane_id, block_id, menu_pick)) = menu_action {
+            self.run_block_menu_action(window_id, pane_id, block_id, menu_pick);
         }
     }
 
@@ -1725,6 +2010,97 @@ fn core_button(kind: MouseButtonKind) -> Option<CoreMouseButton> {
         MouseButtonKind::Right => Some(CoreMouseButton::Right),
         MouseButtonKind::Other => None,
     }
+}
+
+/// Which part of a command block `block_text` extracts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockPart {
+    /// The command row (the first row of the block).
+    Command,
+    /// The rows after the command row.
+    Output,
+    /// The command row and the output.
+    All,
+    /// The error text. Release 1 simplification (recorded in the
+    /// M3-B plan): the error is the whole output.
+    Error,
+}
+
+/// Extracts text from the rows of one block. `rows` holds rows of
+/// the history (scrollback rows and primary screen rows); only the
+/// rows with `block_id` count. The command row is the first row with
+/// the block id. Trailing empty cells are trimmed per row; rows join
+/// with "\n".
+fn block_text(rows: &[Row], block_id: u64, what: BlockPart) -> String {
+    let mut lines = rows
+        .iter()
+        .filter(|row| row.block_id == Some(block_id))
+        .map(|row| row.text().trim_end().to_string());
+    let command = lines.next().unwrap_or_default();
+    let output = lines.collect::<Vec<_>>().join("\n");
+    match what {
+        BlockPart::Command => command,
+        BlockPart::Output | BlockPart::Error => output,
+        BlockPart::All => {
+            let mut all = command;
+            if !output.is_empty() {
+                all.push('\n');
+                all.push_str(&output);
+            }
+            all
+        }
+    }
+}
+
+/// All rows of the history that can carry block ids: the scrollback
+/// rows and the primary screen rows. `block_text` filters the rows
+/// of the block out of this list. Collapsed blocks keep their rows
+/// here, so the copy actions work on collapsed blocks too.
+fn block_rows(terminal: &Terminal) -> Vec<Row> {
+    terminal
+        .scrollback()
+        .rows()
+        .iter()
+        .chain(terminal.screens().primary().cells().iter())
+        .cloned()
+        .collect()
+}
+
+/// Stores text on the system clipboard (the M2 ClipboardSet
+/// pattern).
+fn set_clipboard(text: String) {
+    if let Ok(mut board) = arboard::Clipboard::new() {
+        let _ = board.set_text(text);
+    }
+}
+
+/// Opens a URL in the system browser. Errors are ignored: release 1
+/// has no place to show them.
+fn open_url(url: &str) {
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd")
+        .args(["/c", "start", "", url])
+        .spawn();
+    let _ = result;
+}
+
+/// Percent-encodes text for a URL query. Alphanumerics and `-._~`
+/// stay; every other byte becomes `%XX` (uppercase hex, UTF-8
+/// bytes).
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -2227,5 +2603,115 @@ mod tests {
     fn wheel_pixels_negative_direction() {
         let (acc, lines) = accumulate_wheel(0.0, -25.0, 20.0);
         assert_eq!((acc, lines), (-5.0, -1));
+    }
+
+    #[test]
+    fn ctrl_shift_m_opens_the_block_menu() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('m'), &mods),
+            Some(AppAction::OpenBlockMenu)
+        );
+        // Shift changes the logical key: Ctrl+Shift+M is "M".
+        assert_eq!(
+            match_logical_key(&character('M'), &mods),
+            Some(AppAction::OpenBlockMenu)
+        );
+    }
+
+    #[test]
+    fn plain_m_and_cmd_m_are_not_actions() {
+        // The shell keeps plain m; macOS keeps Cmd+M (minimize).
+        assert_eq!(
+            match_logical_key(&character('m'), &WinMods::default()),
+            None
+        );
+        let mods = WinMods {
+            logo: true,
+            ..WinMods::default()
+        };
+        assert_eq!(match_logical_key(&character('m'), &mods), None);
+    }
+
+    /// Builds a row with the given text and block id. The cells the
+    /// text does not use stay blank.
+    fn block_row(text: &str, block_id: Option<u64>) -> Row {
+        let mut row = Row::new(20);
+        for (cell, character) in row.cells.iter_mut().zip(text.chars()) {
+            cell.text = character.to_string();
+        }
+        row.block_id = block_id;
+        row
+    }
+
+    /// Two blocks with a plain row between them.
+    fn two_block_rows() -> Vec<Row> {
+        vec![
+            block_row("$ make", Some(1)),
+            block_row("compiling", Some(1)),
+            block_row("done", Some(1)),
+            block_row("plain", None),
+            block_row("$ ls", Some(2)),
+            block_row("files", Some(2)),
+        ]
+    }
+
+    #[test]
+    fn block_text_command_returns_the_command_row() {
+        let rows = two_block_rows();
+        assert_eq!(block_text(&rows, 1, BlockPart::Command), "$ make");
+        assert_eq!(block_text(&rows, 2, BlockPart::Command), "$ ls");
+    }
+
+    #[test]
+    fn block_text_output_returns_the_rows_after_the_command_row() {
+        let rows = two_block_rows();
+        assert_eq!(block_text(&rows, 1, BlockPart::Output), "compiling\ndone");
+        assert_eq!(block_text(&rows, 2, BlockPart::Output), "files");
+    }
+
+    #[test]
+    fn block_text_all_returns_the_command_row_and_the_output() {
+        let rows = two_block_rows();
+        assert_eq!(
+            block_text(&rows, 1, BlockPart::All),
+            "$ make\ncompiling\ndone"
+        );
+    }
+
+    #[test]
+    fn block_text_error_is_the_output() {
+        // Release 1 simplification (recorded in the M3-B plan): the
+        // error text is the whole output of the block.
+        let rows = two_block_rows();
+        assert_eq!(
+            block_text(&rows, 1, BlockPart::Error),
+            block_text(&rows, 1, BlockPart::Output)
+        );
+        assert_eq!(block_text(&rows, 1, BlockPart::Error), "compiling\ndone");
+    }
+
+    #[test]
+    fn block_text_an_unknown_block_is_empty() {
+        let rows = two_block_rows();
+        assert_eq!(block_text(&rows, 99, BlockPart::All), "");
+        assert_eq!(block_text(&[], 1, BlockPart::Command), "");
+    }
+
+    #[test]
+    fn percent_encode_keeps_unreserved_bytes() {
+        assert_eq!(percent_encode("abcXYZ019-._~"), "abcXYZ019-._~");
+    }
+
+    #[test]
+    fn percent_encode_encodes_the_rest() {
+        assert_eq!(percent_encode("a b"), "a%20b");
+        assert_eq!(percent_encode("x=y&z"), "x%3Dy%26z");
+        // Non-ASCII text encodes its UTF-8 bytes.
+        assert_eq!(percent_encode("é"), "%C3%A9");
     }
 }

@@ -22,6 +22,26 @@ pub enum TextKey {
     TabBarNew,
     /// The close button of one tab in the tab bar.
     TabBarClose,
+    /// The exit code part of the block menu status line.
+    BlockMenuExitCode,
+    /// The status of a running block in the block menu.
+    BlockMenuRunning,
+    /// The collapse item of the block menu.
+    BlockMenuCollapse,
+    /// The expand item of the block menu.
+    BlockMenuExpand,
+    /// The copy-command item of the block menu.
+    BlockMenuCopyCommand,
+    /// The copy-output item of the block menu.
+    BlockMenuCopyOutput,
+    /// The copy-block item of the block menu.
+    BlockMenuCopyBlock,
+    /// The re-run item of the block menu.
+    BlockMenuRerun,
+    /// The copy-error item of the block menu (failed blocks).
+    BlockMenuCopyError,
+    /// The web-search item of the block menu (failed blocks).
+    BlockMenuSearchWeb,
 }
 
 /// Returns the English text for a key. This is the only place with
@@ -37,5 +57,15 @@ pub fn text(key: TextKey) -> &'static str {
         TextKey::ClipboardDeny => "Deny",
         TextKey::TabBarNew => "+",
         TextKey::TabBarClose => "×",
+        TextKey::BlockMenuExitCode => "exit code",
+        TextKey::BlockMenuRunning => "running",
+        TextKey::BlockMenuCollapse => "Collapse",
+        TextKey::BlockMenuExpand => "Expand",
+        TextKey::BlockMenuCopyCommand => "Copy command",
+        TextKey::BlockMenuCopyOutput => "Copy output",
+        TextKey::BlockMenuCopyBlock => "Copy block",
+        TextKey::BlockMenuRerun => "Re-run command",
+        TextKey::BlockMenuCopyError => "Copy error",
+        TextKey::BlockMenuSearchWeb => "Search the web for the error",
     }
 }

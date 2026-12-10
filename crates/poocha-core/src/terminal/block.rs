@@ -63,9 +63,14 @@ impl BlockTracker {
         }
     }
 
-    pub fn output_start(&mut self, row: usize, time_ms: u64, command: String) {
+    /// Records the output start. `row` is the row of the C mark; it
+    /// is not stored: the command row stays the input row (the B
+    /// mark, or the prompt row without a B mark). Some shells send
+    /// the C mark one row below the command line (bash sends it from
+    /// PS0, after the input echo's newline), so storing `row` here
+    /// would move the command row off the command line.
+    pub fn output_start(&mut self, _row: usize, time_ms: u64, command: String) {
         if let Some(block) = self.open_block_mut() {
-            block.command_row = row;
             block.command = command;
             block.start_time_ms = Some(time_ms);
             self.output_started = true;

@@ -5,6 +5,21 @@ if [[ -f ~/.bashrc ]]; then source ~/.bashrc; fi
 [[ $- == *i* ]] || return 0
 
 __poocha_osc7() { printf '\e]7;file://%s%s\e\\' "$HOSTNAME" "$PWD"; }
+# Percent-encodes one line for the cmdline option of the C mark.
+# LC_ALL=C makes the loop walk bytes, so multibyte characters encode
+# as their UTF-8 bytes.
+__poocha_urlencode() {
+    local LC_ALL=C
+    local line="$1" encoded="" char i
+    for ((i = 0; i < ${#line}; i++)); do
+        char="${line:i:1}"
+        case "$char" in
+            [a-zA-Z0-9._~-]) encoded+="$char" ;;
+            *) printf -v char '%%%02X' "'$char"; encoded+="$char" ;;
+        esac
+    done
+    printf '%s' "$encoded"
+}
 __poocha_precmd() {
     local st=$?
     # PS0 runs in a subshell, so it cannot keep state. The D mark
@@ -20,7 +35,11 @@ __poocha_precmd() {
 }
 __poocha_preexec() {
     # Runs in a subshell (PS0 command substitution): output only.
-    printf '\e]133;C\e\\'
+    # `history 1` is the command that is about to run. The cmdline
+    # option carries it to the terminal (percent-encoded).
+    local num line
+    builtin read -r num line <<< "$(HISTTIMEFORMAT='' builtin history 1)"
+    printf '\e]133;C;cmdline=%s\e\\' "$(__poocha_urlencode "$line")"
 }
 # PS0 runs after the shell reads a command, before it runs it (bash 5+).
 PS0='\[$(__poocha_preexec)\]'
@@ -34,4 +53,7 @@ else
     esac
 fi
 # The B mark goes at the end of the prompt: input starts after it.
-PS1="${PS1}\[\e]133;B\]"
+# The mark needs a terminator. Use BEL (\a): the ST form (\e\\) does
+# not survive the PS1 escape decoding next to the closing \]. Without
+# a terminator the terminal swallows the input echo as OSC content.
+PS1="${PS1}\[\e]133;B\a\]"
