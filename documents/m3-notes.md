@@ -33,7 +33,7 @@ instead (see the table). Ctrl+Tab is free and can be added later.
 
 ## Design decisions
 
-- The tab bar is always visible. It is a 28 px strip at the top of
+- The tab bar is always visible. It is a 28-point strip at the top of
   the window. egui draws it (the PRD says egui draws all non-terminal
   UI). There is no config key to hide it.
 - The tab bar geometry is pure code (`layout` and `hit` in
@@ -61,7 +61,7 @@ instead (see the table). Ctrl+Tab is free and can be added later.
 - A new window draws for the first time when the window manager
   sends the first `RedrawRequested`. The code sends no explicit
   initial `request_redraw`.
-- The split and close paths call `load_config`. This call updates
+- The split and new-tab paths call `load_config`. This call updates
   the stored config mtime, so it can mask a pending config reload
   from the file watcher check.
 - `SplitTree::new()` hardcodes pane id 0. Production code does not
