@@ -35,3 +35,21 @@ experiment that answers one question before the full build.
   render runs on the main (winit) thread on a redraw request. This is
   simpler and works. A follow-up task moves the render to its own
   thread as the PRD says. The owner should confirm this deviation.
+
+## App compatibility check (M2 verification)
+
+- Method: headless PTY tests in `crates/poocha-core/tests/app_smoke.rs`.
+  Each test runs a real program on a PTY with TERM=poocha and feeds the
+  output into the terminal core. It checks the screen text and the exit
+  status.
+- Results on Linux, 2026-12-10:
+  - `less`: passes. It shows the file and quits on `q`.
+  - `vi` (Vim 9.1): passes. It shows the file, edits it, and saves on
+    `:wq`.
+  - `tmux`: passes. A session starts and the status line renders.
+  - `nvim`, `htop`, `fzf`: not installed on this machine. Not run.
+  - `ssh`: needs a server. Not run here.
+- Finding (fixed): Vim sends the secondary device attributes query
+  (`CSI > c`) at startup. The parser did not answer it, so Vim waited
+  about 10 seconds before it drew the first screen. The terminal core
+  now replies to `CSI > c`.

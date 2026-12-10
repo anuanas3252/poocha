@@ -222,6 +222,12 @@ impl Terminal {
                 events.push(reply("\x1b[?62;1;2;6;8;9;15;22c"));
                 true
             }
+            (b">", b'c') => {
+                // Secondary device attributes. Vim waits for this reply
+                // before it draws the first screen.
+                events.push(reply("\x1b[>1;0;0c"));
+                true
+            }
             _ => false,
         }
     }
