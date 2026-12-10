@@ -98,6 +98,11 @@ pub enum AppAction {
     ScrollToTop,
     /// Scrolls the view back to the bottom.
     ScrollToBottom,
+    /// Scrolls the view so the previous prompt row is the top row.
+    JumpToPrevPrompt,
+    /// Scrolls the view so the next prompt row is the top row. Past
+    /// the last prompt: back to the live view.
+    JumpToNextPrompt,
 }
 
 /// A scroll target for `App::scroll_focused`.
@@ -116,7 +121,8 @@ enum ScrollDelta {
 /// together are the "command" modifiers for tab and window actions.
 /// Splits use Ctrl+Shift only. Pane focus uses Alt only. Scrolling
 /// uses Shift only (page) or Ctrl+Shift (top and bottom), so shells
-/// keep plain PageUp, Home, and End.
+/// keep plain PageUp, Home, and End. Prompt jumps use the command
+/// modifier with Up and Down, so shells keep the plain cursor keys.
 pub fn match_action(key: &KeyEvent, mods: &WinMods) -> Option<AppAction> {
     match_logical_key(&key.logical_key, mods)
 }
@@ -161,9 +167,12 @@ fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppA
         }
         Key::Named(named) => match named {
             // The command arms come first: Cmd+Alt+Arrow on macOS
-            // switches tabs; it does not focus a pane.
+            // switches tabs or jumps between prompts; it does not
+            // focus a pane.
             NamedKey::ArrowRight if command => Some(AppAction::NextTab),
             NamedKey::ArrowLeft if command => Some(AppAction::PrevTab),
+            NamedKey::ArrowUp if command => Some(AppAction::JumpToPrevPrompt),
+            NamedKey::ArrowDown if command => Some(AppAction::JumpToNextPrompt),
             NamedKey::ArrowLeft if mods.alt => Some(AppAction::FocusPane(Direction::Left)),
             NamedKey::ArrowRight if mods.alt => Some(AppAction::FocusPane(Direction::Right)),
             NamedKey::ArrowUp if mods.alt => Some(AppAction::FocusPane(Direction::Up)),
@@ -704,7 +713,45 @@ impl App {
             AppAction::ScrollPageDown => self.scroll_focused(window, ScrollDelta::PageDown),
             AppAction::ScrollToTop => self.scroll_focused(window, ScrollDelta::Top),
             AppAction::ScrollToBottom => self.scroll_focused(window, ScrollDelta::Bottom),
+            AppAction::JumpToPrevPrompt => self.jump_prompt(window, false),
+            AppAction::JumpToNextPrompt => self.jump_prompt(window, true),
         }
+    }
+
+    /// Jumps the view of the focused pane to the previous (`next` =
+    /// false) or next prompt row: the prompt row becomes the top
+    /// visible row. A next jump past the last prompt returns to the
+    /// live view. No prompt rows: no-op. Locks the terminal, jumps,
+    /// drops the lock, then requests a redraw.
+    fn jump_prompt(&mut self, window: WindowId, next: bool) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let Some(pane) = entry.focused_pane() else {
+            return;
+        };
+        {
+            let mut terminal = pane.terminal.lock().expect("terminal mutex");
+            let prompts = terminal.prompt_rows();
+            if prompts.is_empty() {
+                return;
+            }
+            let top = terminal.top_visible_row();
+            let target = if next {
+                prompts.iter().copied().find(|row| *row > top)
+            } else {
+                prompts.iter().copied().rev().find(|row| *row < top)
+            };
+            match target {
+                Some(row) => terminal.scroll_to_top_row(row),
+                // Next past the last prompt: back to the live view
+                // (the clamp in `scroll_view` stops at the bottom).
+                // Prev above the first prompt: keep the view.
+                None if next => terminal.scroll_view(isize::MAX),
+                None => {}
+            }
+        }
+        entry.window.request_redraw();
     }
 
     /// Scrolls the view of the focused pane. Locks the terminal,
@@ -1657,6 +1704,53 @@ mod tests {
         );
         assert_eq!(
             match_logical_key(&named(NamedKey::Home), &WinMods::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_up_jumps_between_prompts() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowUp), &mods),
+            Some(AppAction::JumpToPrevPrompt)
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowDown), &mods),
+            Some(AppAction::JumpToNextPrompt)
+        );
+    }
+
+    #[test]
+    fn cmd_up_jumps_between_prompts_on_macos() {
+        // The logo key is the command modifier on macOS.
+        let mods = WinMods {
+            logo: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowUp), &mods),
+            Some(AppAction::JumpToPrevPrompt)
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowDown), &mods),
+            Some(AppAction::JumpToNextPrompt)
+        );
+    }
+
+    #[test]
+    fn plain_up_is_not_an_action() {
+        // The shell keeps the plain arrow keys (cursor keys).
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowUp), &WinMods::default()),
+            None
+        );
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowDown), &WinMods::default()),
             None
         );
     }

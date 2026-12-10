@@ -58,6 +58,34 @@ fn new_output_resets_the_view_to_bottom() {
 }
 
 #[test]
+fn top_visible_row_tracks_the_view() {
+    let mut terminal = terminal_with_lines();
+    let scrollback_len = terminal.scrollback().len();
+    // Live view: the first visible row is screen row 0, absolute row
+    // scrollback_len.
+    assert_eq!(terminal.top_visible_row(), scrollback_len);
+    terminal.scroll_view(-3);
+    assert_eq!(terminal.top_visible_row(), scrollback_len - 3);
+    // Clamped at the top of the scrollback.
+    terminal.scroll_view(-10_000);
+    assert_eq!(terminal.top_visible_row(), 0);
+    terminal.scroll_view(isize::MAX);
+    assert_eq!(terminal.top_visible_row(), scrollback_len);
+}
+
+#[test]
+fn top_visible_row_on_the_alternate_screen() {
+    // The alternate screen has no scroll view: the first visible row
+    // is screen row 0 (absolute row = scrollback length).
+    let mut terminal = terminal_with_lines();
+    let scrollback_len = terminal.scrollback().len();
+    terminal.feed(b"\x1b[?1049h", 0);
+    assert_eq!(terminal.top_visible_row(), scrollback_len);
+    terminal.feed(b"\x1b[?1049l", 0);
+    assert_eq!(terminal.top_visible_row(), scrollback_len);
+}
+
+#[test]
 fn deep_scroll_shows_a_full_scrollback_page() {
     // A 3-row screen with 20 lines: 18 rows in the scrollback. The
     // offset can be larger than the screen height. The window then

@@ -491,6 +491,21 @@ impl Terminal {
         self.view_offset
     }
 
+    /// The absolute row of the first visible row (see `prompt_rows`
+    /// for the absolute row definition). Collapsed-block filtering is
+    /// not part of this value: when the rows below it are hidden, the
+    /// first drawn row can sit below this row. On the alternate
+    /// screen the first visible row is screen row 0.
+    pub fn top_visible_row(&self) -> usize {
+        let scrollback_len = self.scrollback.len();
+        let offset = if self.screens.active_kind() == ScreenKind::Primary {
+            self.view_offset.min(scrollback_len)
+        } else {
+            0
+        };
+        scrollback_len - offset
+    }
+
     /// Scrolls so that the absolute row `row` is the top visible row.
     /// Clamped: a row on the live screen keeps the view at the
     /// bottom. See `prompt_rows` for the absolute row definition.
