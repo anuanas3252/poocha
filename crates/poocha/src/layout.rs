@@ -180,10 +180,13 @@ impl Node {
 }
 
 /// The split tree. It holds the panes and the focus.
+///
+/// Pane ids come from the caller. The caller keeps them unique
+/// across all tabs of a window, because the app keys its pane map
+/// by pane id.
 pub struct SplitTree {
     root: Option<Node>,
     focused: PaneId,
-    next_id: u64,
 }
 
 impl Default for SplitTree {
@@ -195,10 +198,15 @@ impl Default for SplitTree {
 impl SplitTree {
     /// Creates a tree with one pane. The pane has id 0 and has focus.
     pub fn new() -> SplitTree {
+        SplitTree::with_pane(0)
+    }
+
+    /// Creates a tree with one pane with the given id. The pane has
+    /// focus.
+    pub fn with_pane(id: PaneId) -> SplitTree {
         SplitTree {
-            root: Some(Node::Leaf(0)),
-            focused: 0,
-            next_id: 1,
+            root: Some(Node::Leaf(id)),
+            focused: id,
         }
     }
 
@@ -228,17 +236,15 @@ impl SplitTree {
         self.root.as_ref().is_some_and(|root| root.contains(pane))
     }
 
-    /// Splits the pane on the axis. The new pane takes the second
-    /// half. The new pane does not get focus. Returns the new pane
-    /// id. Ids increase. When the pane is not in the tree, the tree
+    /// Splits the pane on the axis. The new pane gets the id
+    /// `new_pane`, takes the second half, and does not get focus.
+    /// Returns false when the pane is not in the tree; the tree then
     /// stays unchanged and the new id is not used.
-    pub fn split(&mut self, pane: PaneId, axis: SplitAxis) -> PaneId {
-        let new_pane = self.next_id;
-        self.next_id += 1;
-        if let Some(root) = &mut self.root {
-            root.split(pane, axis, new_pane);
+    pub fn split(&mut self, pane: PaneId, axis: SplitAxis, new_pane: PaneId) -> bool {
+        match &mut self.root {
+            Some(root) => root.split(pane, axis, new_pane),
+            None => false,
         }
-        new_pane
     }
 
     /// Removes the pane. Returns the pane that gets focus, or `None`
@@ -368,7 +374,8 @@ mod tests {
     #[test]
     fn split_right_shares_columns() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Vertical);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Vertical, b));
         let layout = tree.layout(81, 24);
         assert_eq!(
             layout,
@@ -399,7 +406,8 @@ mod tests {
     #[test]
     fn split_down_shares_rows() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Horizontal);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Horizontal, b));
         let layout = tree.layout(80, 25);
         assert_eq!(
             layout,
@@ -429,8 +437,10 @@ mod tests {
     #[test]
     fn nested_split_only_splits_one_pane() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Vertical);
-        let c = tree.split(b, SplitAxis::Horizontal);
+        let b = 1;
+        let c = 2;
+        assert!(tree.split(0, SplitAxis::Vertical, b));
+        assert!(tree.split(b, SplitAxis::Horizontal, c));
         let layout = tree.layout(80, 24);
         assert_eq!(
             layout,
@@ -469,7 +479,8 @@ mod tests {
     #[test]
     fn close_returns_focus_to_sibling() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Vertical);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Vertical, b));
         tree.set_focus(b);
         let focus = tree.close(b);
         assert_eq!(focus, Some(0));
@@ -500,15 +511,24 @@ mod tests {
     #[test]
     fn close_unfocused_pane_keeps_focus() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Vertical);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Vertical, b));
         assert_eq!(tree.close(b), Some(0));
         assert_eq!(tree.focus(), 0);
     }
 
     #[test]
+    fn split_of_a_missing_pane_returns_false() {
+        let mut tree = SplitTree::new();
+        assert!(!tree.split(9, SplitAxis::Vertical, 1));
+        assert_eq!(tree.panes(), vec![0]);
+    }
+
+    #[test]
     fn focus_direction_finds_geometric_neighbor() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Vertical);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Vertical, b));
         assert!(tree.focus_direction(Direction::Right, 80, 24));
         assert_eq!(tree.focus(), b);
         assert!(!tree.focus_direction(Direction::Right, 80, 24)); // no further neighbor
@@ -519,7 +539,8 @@ mod tests {
     #[test]
     fn focus_direction_stacks_vertically() {
         let mut tree = SplitTree::new();
-        let b = tree.split(0, SplitAxis::Horizontal);
+        let b = 1;
+        assert!(tree.split(0, SplitAxis::Horizontal, b));
         assert!(tree.focus_direction(Direction::Down, 80, 24));
         assert_eq!(tree.focus(), b);
         assert!(tree.focus_direction(Direction::Up, 80, 24));

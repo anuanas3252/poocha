@@ -3,7 +3,7 @@
 //! Each tab owns one split tree. The model is pure: it has no winit
 //! types and no GPU types.
 
-use crate::layout::SplitTree;
+use crate::layout::{PaneId, SplitTree};
 
 /// The id of one tab.
 pub type TabId = u64;
@@ -22,22 +22,25 @@ pub struct Tab {
 
 impl Tab {
     /// Creates a tab with the given id. The title is "poocha". The
-    /// tab has one pane.
-    fn new(id: TabId) -> Tab {
+    /// tab has one pane with the given pane id.
+    fn new(id: TabId, first_pane: PaneId) -> Tab {
         Tab {
             id,
             title: "poocha".to_string(),
             activity: false,
-            tree: SplitTree::new(),
+            tree: SplitTree::with_pane(first_pane),
         }
     }
 }
 
-/// The tab strip. It holds the tabs and the active tab index.
+/// The tab strip. It holds the tabs and the active tab index. It
+/// also allocates the pane ids, so pane ids are unique across all
+/// tabs of the window.
 pub struct TabStrip {
     tabs: Vec<Tab>,
     active: usize,
     next_id: TabId,
+    next_pane_id: PaneId,
 }
 
 impl Default for TabStrip {
@@ -48,12 +51,13 @@ impl Default for TabStrip {
 
 impl TabStrip {
     /// Creates a strip with one tab. The tab has id 0, the title
-    /// "poocha", and is active.
+    /// "poocha", and is active. Its pane has id 0.
     pub fn new() -> TabStrip {
         TabStrip {
-            tabs: vec![Tab::new(0)],
+            tabs: vec![Tab::new(0, 0)],
             active: 0,
             next_id: 1,
+            next_pane_id: 1,
         }
     }
 
@@ -93,14 +97,24 @@ impl TabStrip {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    /// Adds a tab with the title "poocha". The new tab becomes
-    /// active. Returns the id of the new tab. Ids increase.
+    /// Adds a tab with the title "poocha". The new tab has one pane
+    /// with a fresh pane id. The new tab becomes active. Returns the
+    /// id of the new tab. Ids increase.
     pub fn new_tab(&mut self) -> TabId {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id));
+        let pane = self.alloc_pane();
+        self.tabs.push(Tab::new(id, pane));
         self.active = self.tabs.len() - 1;
         id
+    }
+
+    /// Returns a fresh pane id. Pane ids are unique across all tabs
+    /// of the strip. The app uses this for split panes.
+    pub fn alloc_pane(&mut self) -> PaneId {
+        let pane = self.next_pane_id;
+        self.next_pane_id += 1;
+        pane
     }
 
     /// Removes the tab. Returns the id of the tab that is active
@@ -223,6 +237,23 @@ mod tests {
         let id = strip.new_tab();
         assert_eq!(strip.tabs().len(), 2);
         assert_eq!(strip.active().id, id);
+    }
+
+    #[test]
+    fn pane_ids_are_unique_across_tabs() {
+        let mut strip = TabStrip::new();
+        strip.new_tab();
+        let third = strip.alloc_pane();
+        let mut panes: Vec<u64> = strip
+            .tabs()
+            .iter()
+            .flat_map(|tab| tab.tree.panes())
+            .collect();
+        panes.push(third);
+        let mut unique = panes.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(panes.len(), unique.len());
     }
 
     #[test]

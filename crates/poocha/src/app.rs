@@ -589,8 +589,11 @@ impl App {
         let tab_bar = tab_bar_height(entry);
         let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
         let (new_id, rect) = {
+            let new_id = entry.tabs.alloc_pane();
             let tab = entry.tabs.active_mut();
-            let new_id = tab.tree.split(tab.tree.focus(), axis);
+            if !tab.tree.split(tab.tree.focus(), axis, new_id) {
+                return;
+            }
             let layout = tab.tree.layout(cols, rows);
             let Some((_, rect)) = layout.iter().find(|(pane, _)| *pane == new_id) else {
                 return;
