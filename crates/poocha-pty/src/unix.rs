@@ -117,17 +117,23 @@ impl Drop for Pty {
         // child gets SIGHUP. Reap the child so it does not become a
         // zombie when it exits. Do not block forever: some children
         // ignore SIGHUP.
+        eprintln!("DBG drop: sighup for {}", self.child);
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGHUP);
-        for _ in 0..100 {
+        for i in 0..100 {
             match waitpid(self.child, Some(nix::sys::wait::WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => {
                     std::thread::sleep(std::time::Duration::from_millis(10))
                 }
-                _ => return,
+                other => {
+                    eprintln!("DBG drop: reaped after {i} polls: {other:?}");
+                    return;
+                }
             }
         }
+        eprintln!("DBG drop: sigkill for {}", self.child);
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
-        let _ = waitpid(self.child, None);
+        let result = waitpid(self.child, None);
+        eprintln!("DBG drop: final reap: {result:?}");
     }
 }
 
