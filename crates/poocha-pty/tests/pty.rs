@@ -61,6 +61,7 @@ fn cat_echoes_the_input() {
 
 #[test]
 fn shell_gets_term_and_reports_size() {
+    eprintln!("DBG shell: spawn start");
     let mut pty = Pty::spawn(
         &Command {
             program: OsString::from("/bin/sh"),
@@ -71,12 +72,16 @@ fn shell_gets_term_and_reports_size() {
         PtySize::cells(30, 100),
     )
     .expect("spawn sh");
+    eprintln!("DBG shell: spawn done");
     pty.write_all(b"echo T=$TERM; stty size\n").expect("write");
+    eprintln!("DBG shell: write done");
     let output = read_until(&mut pty, b"30 100", Duration::from_secs(10));
+    eprintln!("DBG shell: read done, {} bytes", output.len());
     let text = String::from_utf8_lossy(&output);
     assert!(text.contains("T=poocha"), "output was: {text}");
     assert!(text.contains("30 100"), "output was: {text}");
     pty.write_all(b"exit\n").ok();
+    eprintln!("DBG shell: exit written");
 }
 
 #[test]
