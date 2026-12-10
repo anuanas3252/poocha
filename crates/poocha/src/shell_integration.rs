@@ -107,9 +107,14 @@ fn with_marks_env(mut command: Command, resources: &Path) -> Command {
     command
 }
 
-/// A path inside the `shell-integration/` directory.
+/// A path inside the `shell-integration/` directory. `relative` uses
+/// `/` separators; the join maps them to the platform separators.
 fn script_path(resources: &Path, relative: &str) -> PathBuf {
-    resources.join(RESOURCE_DIR).join(relative)
+    let mut path = resources.join(RESOURCE_DIR);
+    for part in relative.split('/') {
+        path.push(part);
+    }
+    path
 }
 
 /// The shell name of the program: the file name, lowercased, without
@@ -140,6 +145,11 @@ mod tests {
             .map(|(_, value)| value)
     }
 
+    /// The platform path of a script inside the test resources root.
+    fn res_path(relative: &str) -> OsString {
+        script_path(Path::new("/tmp/res"), relative).into_os_string()
+    }
+
     fn assert_same(command: &Command, other: &Command) {
         assert_eq!(command.program, other.program);
         assert_eq!(command.args, other.args);
@@ -152,10 +162,7 @@ mod tests {
         assert_eq!(command.program, "bash");
         assert_eq!(
             command.args,
-            [
-                OsString::from("--rcfile"),
-                OsString::from("/tmp/res/shell-integration/bash/poocha.bash"),
-            ]
+            [OsString::from("--rcfile"), res_path("bash/poocha.bash")]
         );
         assert_eq!(
             env_value(&command, "POOCHA_SHELL_INTEGRATION"),
@@ -195,10 +202,7 @@ mod tests {
         let command = inject_zsh(plain("zsh"), Path::new("/tmp/res"), None);
         assert_eq!(command.program, "zsh");
         assert!(command.args.is_empty());
-        assert_eq!(
-            env_value(&command, "ZDOTDIR"),
-            Some(&OsString::from("/tmp/res/shell-integration/zsh"))
-        );
+        assert_eq!(env_value(&command, "ZDOTDIR"), Some(&res_path("zsh")));
         assert_eq!(
             env_value(&command, "POOCHA_SHELL_INTEGRATION"),
             Some(&OsString::from("1"))
@@ -228,12 +232,13 @@ mod tests {
     fn pwsh_gets_command_injection() {
         for program in ["pwsh", "powershell", "pwsh.exe"] {
             let command = inject(plain(program), Path::new("/tmp/res"), true);
+            let script = script_path(Path::new("/tmp/res"), "pwsh/poocha.ps1");
             assert_eq!(
                 command.args,
                 [
                     OsString::from("-NoExit"),
                     OsString::from("-Command"),
-                    OsString::from(". '/tmp/res/shell-integration/pwsh/poocha.ps1'"),
+                    OsString::from(format!(". '{}'", script.display())),
                 ],
                 "program: {program}"
             );
