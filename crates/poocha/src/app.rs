@@ -14,6 +14,7 @@ use poocha_core::terminal::{
     Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
+use poocha_ui::tabbar::{self, TabBarAction, TabBarItem};
 use poocha_ui::{ClipboardConsent, ConsentAnswer, EguiLayer, Overlay, PaintContext};
 use poocha_window::winit::application::ApplicationHandler;
 use poocha_window::winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
@@ -31,8 +32,8 @@ use crate::tabs::TabStrip;
 
 /// Events that other threads send to the main thread.
 pub enum PoochaEvent {
-    /// The terminal content changed; redraw the window.
-    Redraw { window: WindowId },
+    /// The terminal content of the pane changed; redraw the window.
+    Redraw { window: WindowId, pane: PaneId },
     /// The program set the window title (OSC 0/2).
     Title {
         window: WindowId,
@@ -192,6 +193,11 @@ impl WindowEntry {
         self.panes.get(&focused)
     }
 
+    /// Sets the OS window title to the title of the active tab.
+    fn sync_window_title(&self) {
+        self.window.set_title(&self.tabs.active().title);
+    }
+
     /// Changes the font size of the window builder and of every pane
     /// builder. The builders share one atlas; each `set_size` call
     /// resets it, so the last fresh atlas wins.
@@ -267,8 +273,9 @@ impl WindowEntry {
     }
 
     /// Draws one frame: the panes of the active tab, then the egui
-    /// overlay on top.
-    fn render_frame(&mut self) {
+    /// tab bar and overlay on top. Returns the tab bar action the
+    /// user triggered, if any.
+    fn render_frame(&mut self) -> Option<TabBarAction> {
         let metrics = self.frame.metrics();
         let (width, height) = self.renderer.size();
         let tab_bar = tab_bar_height(self);
@@ -312,35 +319,47 @@ impl WindowEntry {
             );
         }
 
-        let consent = if self.overlay.is_visible() {
-            let (width, height) = self.renderer.size();
-            let raw = self.window.raw();
-            let consent = self.egui.run(
-                raw.as_ref(),
-                self.renderer.device(),
-                self.renderer.queue(),
-                width,
-                height,
-                |ctx| self.overlay.show(ctx),
-            );
-            let egui = &mut self.egui;
-            let mut paint = |context: &mut poocha_render::OverlayContext<'_>| {
-                let mut paint = PaintContext {
-                    device: context.device,
-                    queue: context.queue,
-                    encoder: context.encoder,
-                    view: context.view,
-                    width_px: context.width_px,
-                    height_px: context.height_px,
-                };
-                egui.paint(&mut paint);
+        // The egui pass always runs: the tab bar is always visible.
+        let active_index = self.tabs.active_index();
+        let items: Vec<TabBarItem> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| TabBarItem {
+                id: tab.id,
+                title: tab.title.clone(),
+                active: index == active_index,
+                activity: tab.activity,
+            })
+            .collect();
+        let (width, height) = self.renderer.size();
+        let raw = self.window.raw();
+        let (consent, tab_action) = self.egui.run(
+            raw.as_ref(),
+            self.renderer.device(),
+            self.renderer.queue(),
+            width,
+            height,
+            |ctx| {
+                let tab_action = tabbar::show(ctx, &items);
+                let consent = self.overlay.show(ctx);
+                (consent, tab_action)
+            },
+        );
+        let egui = &mut self.egui;
+        let mut paint = |context: &mut poocha_render::OverlayContext<'_>| {
+            let mut paint = PaintContext {
+                device: context.device,
+                queue: context.queue,
+                encoder: context.encoder,
+                view: context.view,
+                width_px: context.width_px,
+                height_px: context.height_px,
             };
-            self.renderer.render(&quads, self.clear, Some(&mut paint));
-            consent
-        } else {
-            self.renderer.render(&quads, self.clear, None);
-            ConsentAnswer::None
+            egui.paint(&mut paint);
         };
+        self.renderer.render(&quads, self.clear, Some(&mut paint));
 
         if consent != ConsentAnswer::None
             && let Some((pane_id, target)) = self.consent_target.take()
@@ -362,6 +381,7 @@ impl WindowEntry {
             };
             let _ = writer.send(Terminal::clipboard_reply(&target, &data));
         }
+        tab_action
     }
 }
 
@@ -455,7 +475,7 @@ impl App {
             Renderer::new(&instance, surface, width, height).map_err(|error| error.to_string())?;
         let egui = EguiLayer::new(window.raw().as_ref(), renderer.device(), renderer.format());
 
-        let tab_bar = 28.0 * window.scale_factor() as f32;
+        let tab_bar = tabbar::BAR_HEIGHT * window.scale_factor() as f32;
         let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
         let width_px = (cols as f32 * metrics.cell_width) as usize;
         let height_px = (rows as f32 * metrics.cell_height) as usize;
@@ -539,6 +559,8 @@ impl App {
         }
         // The tab is empty. Close it.
         if entry.tabs.close(tab_id).is_some() {
+            // Another tab is active now.
+            entry.sync_window_title();
             entry.window.request_redraw();
             return;
         }
@@ -564,14 +586,131 @@ impl App {
                 let pane = entry.tabs.active().tree.focus();
                 self.close_pane(event_loop, window, pane);
             }
-            // Task 6 wires the tab and window actions.
-            AppAction::NewTab
-            | AppAction::NewWindow
-            | AppAction::NextTab
-            | AppAction::PrevTab
-            | AppAction::MoveTabForward
-            | AppAction::MoveTabBackward => {}
+            AppAction::NewTab => self.new_tab(window),
+            AppAction::NewWindow => {
+                if let Err(error) = self.create_window(event_loop) {
+                    eprintln!("poocha: {error}");
+                }
+            }
+            AppAction::NextTab => self.cycle_tab(window, 1),
+            AppAction::PrevTab => self.cycle_tab(window, -1),
+            AppAction::MoveTabForward => self.move_tab(window, 1),
+            AppAction::MoveTabBackward => self.move_tab(window, -1),
         }
+    }
+
+    /// Runs one tab bar action for the window.
+    fn run_tab_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: WindowId,
+        action: TabBarAction,
+    ) {
+        match action {
+            TabBarAction::Select(tab) => self.select_tab(window, tab),
+            TabBarAction::Close(tab) => self.close_tab(event_loop, window, tab),
+            TabBarAction::New => self.new_tab(window),
+        }
+    }
+
+    /// Opens a new tab with one pane. The pane runs a shell in the
+    /// working directory of the previously focused pane.
+    fn new_tab(&mut self, window: WindowId) {
+        let (config, _) = self.load_config();
+        let proxy = self.proxy.clone();
+        let start = self.start;
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let metrics = entry.frame.metrics();
+        let (width, height) = entry.renderer.size();
+        let tab_bar = tab_bar_height(entry);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let cwd = entry
+            .focused_pane()
+            .and_then(|pane| pane.cwd.borrow().clone());
+        let tab_id = entry.tabs.new_tab();
+        // A new tab has one pane that covers the whole grid.
+        let pane_id = entry.tabs.active().tree.focus();
+        let pane = match pane::spawn(
+            window,
+            pane_id,
+            rows,
+            cols,
+            (cols as f32 * metrics.cell_width) as usize,
+            (rows as f32 * metrics.cell_height) as usize,
+            cwd,
+            config.scrollback_limit,
+            proxy,
+            entry.frame.share(),
+            start,
+        ) {
+            Ok(pane) => pane,
+            Err(error) => {
+                // The PTY spawn failed: close the new tab again.
+                entry.tabs.close(tab_id);
+                eprintln!("poocha: {error}");
+                return;
+            }
+        };
+        entry.panes.insert(pane_id, pane);
+        entry.sync_window_title();
+        entry.window.request_redraw();
+    }
+
+    /// Closes the tab: its panes close one by one through the pane
+    /// close path, which reaps the PTYs. When the strip becomes
+    /// empty, the window closes.
+    fn close_tab(&mut self, event_loop: &ActiveEventLoop, window: WindowId, tab: u64) {
+        let Some(entry) = self.windows.get(&window) else {
+            return;
+        };
+        let panes = entry
+            .tabs
+            .tabs()
+            .iter()
+            .find(|candidate| candidate.id == tab)
+            .map(|candidate| candidate.tree.panes())
+            .unwrap_or_default();
+        for pane in panes {
+            self.close_pane(event_loop, window, pane);
+        }
+    }
+
+    /// Makes the tab active, updates the OS window title, and
+    /// requests a redraw.
+    fn select_tab(&mut self, window: WindowId, tab: u64) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        if entry.tabs.select(tab) {
+            entry.sync_window_title();
+            entry.window.request_redraw();
+        }
+    }
+
+    /// Makes the next (`delta` = 1) or previous (`delta` = -1) tab
+    /// active. The move wraps around.
+    fn cycle_tab(&mut self, window: WindowId, delta: isize) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        if delta > 0 {
+            entry.tabs.next();
+        } else {
+            entry.tabs.prev();
+        }
+        entry.sync_window_title();
+        entry.window.request_redraw();
+    }
+
+    /// Moves the active tab by `delta` positions in the strip.
+    fn move_tab(&mut self, window: WindowId, delta: i32) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        entry.tabs.move_active(delta);
+        entry.window.request_redraw();
     }
 
     /// Splits the focused pane of the active tab. The new pane takes
@@ -715,15 +854,19 @@ impl ApplicationHandler<PoochaEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PoochaEvent) {
         match event {
-            PoochaEvent::Redraw { window } => {
+            PoochaEvent::Redraw { window, pane } => {
                 let Some(entry) = self.windows.get_mut(&window) else {
                     return;
                 };
-                // The Redraw event has no pane id, so the app cannot
-                // know the damaged pane. It marks every inactive tab
-                // of the window. With one tab this is a no-op.
-                let tab_ids: Vec<u64> = entry.tabs.tabs().iter().map(|tab| tab.id).collect();
-                for tab_id in tab_ids {
+                // Mark activity only on the tab that owns the damaged
+                // pane. `mark_activity` no-ops on the active tab.
+                let tab_id = entry
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|tab| tab.tree.panes().contains(&pane))
+                    .map(|tab| tab.id);
+                if let Some(tab_id) = tab_id {
                     entry.tabs.mark_activity(tab_id);
                 }
                 entry.window.request_redraw();
@@ -796,7 +939,12 @@ impl ApplicationHandler<PoochaEvent> for App {
         let consumed = match self.windows.get_mut(&window_id) {
             Some(entry) => {
                 let raw = entry.window.raw();
-                entry.egui.on_window_event(raw.as_ref(), &event)
+                let response = entry.egui.on_window_event(raw.as_ref(), &event);
+                // egui-winit does not request the redraw itself.
+                if response.repaint {
+                    entry.window.request_redraw();
+                }
+                response.consumed
             }
             None => return,
         };
@@ -818,10 +966,12 @@ impl ApplicationHandler<PoochaEvent> for App {
             return;
         };
         // A matched app action runs after the entry borrow ends
-        // (the action dispatch needs the whole app).
+        // (the action dispatch needs the whole app). The tab bar
+        // action from the last drawn frame runs the same way.
         let mut action = None;
+        let mut tab_action = None;
         match event {
-            WindowEvent::RedrawRequested => entry.render_frame(),
+            WindowEvent::RedrawRequested => tab_action = entry.render_frame(),
             WindowEvent::Resized(size) => {
                 entry.renderer.resize(size.width, size.height);
                 entry.resize_panes(size.width, size.height);
@@ -963,6 +1113,9 @@ impl ApplicationHandler<PoochaEvent> for App {
         if let Some(action) = action {
             self.run_action(event_loop, window_id, action);
         }
+        if let Some(tab_action) = tab_action {
+            self.run_tab_action(event_loop, window_id, tab_action);
+        }
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
@@ -986,9 +1139,11 @@ impl ApplicationHandler<PoochaEvent> for App {
     }
 }
 
-/// The height of the tab bar strip in pixels. Task 6 draws the bar.
+/// The height of the tab bar strip in pixels. The egui panel is
+/// `tabbar::BAR_HEIGHT` points tall, which is this many physical
+/// pixels.
 fn tab_bar_height(entry: &WindowEntry) -> f32 {
-    28.0 * entry.window.scale_factor() as f32
+    tabbar::BAR_HEIGHT * entry.window.scale_factor() as f32
 }
 
 /// Maps the window modifiers to the core modifiers.

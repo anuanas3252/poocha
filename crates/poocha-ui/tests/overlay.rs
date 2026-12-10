@@ -13,6 +13,8 @@ fn every_text_key_has_text() {
         TextKey::ClipboardConsentQuestion,
         TextKey::ClipboardAllow,
         TextKey::ClipboardDeny,
+        TextKey::TabBarNew,
+        TextKey::TabBarClose,
     ] {
         assert!(!text(key).is_empty());
     }

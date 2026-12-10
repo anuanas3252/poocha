@@ -24,6 +24,17 @@ pub struct PaintContext<'a> {
     pub height_px: u32,
 }
 
+/// How egui answered a winit event.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EventResponse {
+    /// True when egui consumed the event; the binary then skips
+    /// terminal input for it.
+    pub consumed: bool,
+    /// True when egui needs a repaint because of the event. The
+    /// binary then requests a window redraw.
+    pub repaint: bool,
+}
+
 /// The egui layer: state, context, and renderer.
 pub struct EguiLayer {
     ctx: egui::Context,
@@ -72,14 +83,19 @@ impl EguiLayer {
         &self.ctx
     }
 
-    /// Feeds a winit event to egui. Returns true when egui consumed
-    /// the event; the binary then skips terminal input for it.
+    /// Feeds a winit event to egui. The response tells the binary
+    /// whether egui consumed the event and whether it needs a
+    /// repaint.
     pub fn on_window_event(
         &mut self,
         window: &winit::window::Window,
         event: &winit::event::WindowEvent,
-    ) -> bool {
-        self.state.on_window_event(window, event).consumed
+    ) -> EventResponse {
+        let response = self.state.on_window_event(window, event);
+        EventResponse {
+            consumed: response.consumed,
+            repaint: response.repaint,
+        }
     }
 
     /// Runs one egui frame with the overlay content. `build_ui` draws
@@ -98,7 +114,9 @@ impl EguiLayer {
         let input = self.state.take_egui_input(window);
         self.pixels_per_point = egui_winit::pixels_per_point(&self.ctx, window);
         let mut result = None;
-        let mut output = self.ctx.run_ui(input, |ctx| {
+        // `run_pass` hands the closure the context, so the closure
+        // can add panels through `ctx.root_ui`.
+        let mut output = self.ctx.run_pass(input, |ctx| {
             result = Some(build_ui(ctx));
         });
         self.state
@@ -121,7 +139,7 @@ impl EguiLayer {
                 pixels_per_point: self.pixels_per_point,
             },
         });
-        result.expect("ctx.run always calls the closure")
+        result.expect("ctx.run_pass always calls the closure")
     }
 
     /// Draws the last prepared frame on the surface texture. Does

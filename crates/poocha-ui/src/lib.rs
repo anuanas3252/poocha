@@ -1,8 +1,8 @@
-//! poocha-ui: the egui UI (overlays, dialogs, settings).
+//! poocha-ui: the egui UI (tab bar, overlays, dialogs, settings).
 //!
-//! egui draws all UI that is not the terminal grid: the config error
-//! overlay (feature 28), the OSC 52 consent dialog, and the IME
-//! preedit display. All user-visible text goes through `text`
+//! egui draws all UI that is not the terminal grid: the tab bar, the
+//! config error overlay (feature 28), the OSC 52 consent dialog, and
+//! the IME preedit display. All user-visible text goes through `text`
 //! (feature 29).
 //!
 //! Spike result: egui shapes and rasterizes text with its own font
@@ -12,9 +12,10 @@
 
 mod egui_layer;
 mod overlay;
+pub mod tabbar;
 pub mod text;
 
-pub use egui_layer::{EguiLayer, PaintContext};
+pub use egui_layer::{EguiLayer, EventResponse, PaintContext};
 pub use overlay::{ClipboardConsent, ConsentAnswer, Overlay};
 
 // Re-exports for the binary, so only poocha-ui depends on egui.

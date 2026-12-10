@@ -111,9 +111,10 @@ pub fn spawn(
                                 let _ = reader_writer.send(bytes);
                             }
                             // A bell needs only a redraw. The app
-                            // marks the tab activity on Damage.
+                            // marks the activity of the pane's tab
+                            // on Damage.
                             TerminalEvent::Damage | TerminalEvent::Bell => {
-                                let _ = proxy.send_event(PoochaEvent::Redraw { window });
+                                let _ = proxy.send_event(PoochaEvent::Redraw { window, pane });
                             }
                             TerminalEvent::Title(title) => {
                                 let _ = proxy.send_event(PoochaEvent::Title {

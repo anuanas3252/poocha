@@ -8,8 +8,6 @@ mod base64;
 mod layout;
 mod pane;
 mod paths;
-// Task 5 uses this module. Task 6 uses the tab switch methods.
-#[allow(dead_code)]
 mod tabs;
 
 use std::process::ExitCode;

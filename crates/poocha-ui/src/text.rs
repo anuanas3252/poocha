@@ -18,6 +18,10 @@ pub enum TextKey {
     ClipboardAllow,
     /// The deny button of the clipboard consent dialog.
     ClipboardDeny,
+    /// The new-tab button of the tab bar.
+    TabBarNew,
+    /// The close button of one tab in the tab bar.
+    TabBarClose,
 }
 
 /// Returns the English text for a key. This is the only place with
@@ -31,5 +35,7 @@ pub fn text(key: TextKey) -> &'static str {
         TextKey::ClipboardConsentQuestion => "A program wants to read the clipboard. Allow it?",
         TextKey::ClipboardAllow => "Allow",
         TextKey::ClipboardDeny => "Deny",
+        TextKey::TabBarNew => "+",
+        TextKey::TabBarClose => "×",
     }
 }
