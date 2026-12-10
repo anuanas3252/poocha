@@ -18,12 +18,14 @@ pub struct BlockMenuData {
     /// The exit status, or `None` while the command runs.
     pub exit_status: Option<i32>,
     /// The run time in milliseconds, or `None` while the command
-    /// runs.
+    /// runs. The menu reads it live, so the duration of a running
+    /// command updates.
     pub run_time_ms: Option<u64>,
-    /// The start time in milliseconds since the Unix epoch. The app
-    /// converts from its app-start clock; the menu formats the value
-    /// as local `HH:MM`.
-    pub start_time_ms: Option<u64>,
+    /// The formatted local start time ("HH:MM"). The app computes it
+    /// once when the menu opens (the formatting runs the platform
+    /// `date` command, which must not run on the render path). Empty
+    /// when the block has no start time.
+    pub start_time: String,
     /// True when the block is collapsed.
     pub collapsed: bool,
     /// True when the block ended with a non-zero exit status.
@@ -121,8 +123,8 @@ fn status_line(data: &BlockMenuData) -> String {
     if let Some(run_time_ms) = data.run_time_ms {
         line.push_str(&format!(" · {}", run_time_text(run_time_ms)));
     }
-    if let Some(start_ms) = data.start_time_ms {
-        line.push_str(&format!(" · {}", local_hhmm(start_ms)));
+    if !data.start_time.is_empty() {
+        line.push_str(&format!(" · {}", data.start_time));
     }
     line
 }
@@ -140,8 +142,9 @@ fn run_time_text(run_time_ms: u64) -> String {
 /// Formats an epoch time as local "HH:MM". std has no local time zone
 /// support and the project adds no dependencies, so the platform time
 /// command does the conversion. Falls back to UTC when the platform
-/// gives no answer.
-fn local_hhmm(epoch_ms: u64) -> String {
+/// gives no answer. This runs a subprocess, so the app calls it once
+/// when the menu opens; it must not run on the render path.
+pub fn local_hhmm(epoch_ms: u64) -> String {
     platform_hhmm(epoch_ms).unwrap_or_else(|| utc_hhmm(epoch_ms))
 }
 

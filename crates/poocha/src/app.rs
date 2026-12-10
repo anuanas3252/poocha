@@ -246,14 +246,25 @@ struct WindowEntry {
     wheel_pixels: f64,
     /// The pane and the OSC 52 target that wait for user consent.
     consent_target: Option<(PaneId, String)>,
-    /// The open block menu: the pane, the block id, and the menu
-    /// position in egui points.
-    block_menu: Option<(PaneId, u64, (f32, f32))>,
+    /// The open block menu, or `None`.
+    block_menu: Option<BlockMenuState>,
     /// The app start time in milliseconds since the Unix epoch (a
     /// copy of `App::start_wall_ms`).
     start_wall_ms: u64,
     tabs: TabStrip,
     panes: HashMap<PaneId, Pane>,
+}
+
+/// The open block menu: the pane, the block, the menu position in
+/// egui points, and the start-time text. The text is computed once at
+/// open time: the formatting runs the platform `date` command, which
+/// must not run on the render path. A block's start time is immutable,
+/// so the cached text stays correct while the menu is open.
+struct BlockMenuState {
+    pane: PaneId,
+    block: u64,
+    pos: (f32, f32),
+    start_time: String,
 }
 
 impl WindowEntry {
@@ -405,6 +416,31 @@ impl WindowEntry {
         let snapshot = terminal.snapshot();
         let block_id = block_id_at(&snapshot.rows, cell_row)?;
         Some((pane_id, block_id))
+    }
+
+    /// Opens the block menu for the block of the pane at `pos` (egui
+    /// points). Computes the start-time text once: the formatting runs
+    /// a subprocess, so it must not run per frame.
+    fn open_menu(&mut self, pane_id: PaneId, block_id: u64, pos: (f32, f32)) {
+        let start_time = self
+            .panes
+            .get(&pane_id)
+            .and_then(|pane| {
+                let terminal = pane.terminal.lock().expect("terminal mutex");
+                terminal
+                    .blocks()
+                    .get(block_id)
+                    .and_then(|block| block.start_time_ms)
+            })
+            .map(|start| blockmenu::local_hhmm(self.start_wall_ms.saturating_add(start)))
+            .unwrap_or_default();
+        self.block_menu = Some(BlockMenuState {
+            pane: pane_id,
+            block: block_id,
+            pos,
+            start_time,
+        });
+        self.window.request_redraw();
     }
 
     /// Handles one wheel event. `lines` is the mouse-event count for
@@ -581,27 +617,30 @@ impl WindowEntry {
                 let consent = self.overlay.show(ctx);
                 let mut menu_action = None;
                 let mut menu_close = false;
-                if let Some((pane_id, block_id, pos)) = self.block_menu {
+                if let Some(menu) = &self.block_menu {
                     // The menu shows the live block state, so a menu
                     // that opened on a running command updates when
-                    // the command ends.
-                    let data = self.panes.get(&pane_id).and_then(|pane| {
+                    // the command ends. The start-time text is the
+                    // cached copy from the open (a block's start time
+                    // is immutable).
+                    let data = self.panes.get(&menu.pane).and_then(|pane| {
                         let terminal = pane.terminal.lock().expect("terminal mutex");
-                        terminal.blocks().get(block_id).map(|block| BlockMenuData {
-                            command: block.command.clone(),
-                            exit_status: block.exit_status,
-                            run_time_ms: block.run_time_ms,
-                            start_time_ms: block
-                                .start_time_ms
-                                .map(|start| self.start_wall_ms.saturating_add(start)),
-                            collapsed: block.collapsed,
-                            failed: block.exit_status.is_some_and(|code| code != 0),
-                        })
+                        terminal
+                            .blocks()
+                            .get(menu.block)
+                            .map(|block| BlockMenuData {
+                                command: block.command.clone(),
+                                exit_status: block.exit_status,
+                                run_time_ms: block.run_time_ms,
+                                start_time: menu.start_time.clone(),
+                                collapsed: block.collapsed,
+                                failed: block.exit_status.is_some_and(|code| code != 0),
+                            })
                     });
                     match data {
                         Some(data) => {
-                            if let Some(action) = blockmenu::show(ctx, pos, &data) {
-                                menu_action = Some((pane_id, block_id, action));
+                            if let Some(action) = blockmenu::show(ctx, menu.pos, &data) {
+                                menu_action = Some((menu.pane, menu.block, action));
                                 menu_close = true;
                             } else if blockmenu::should_close(ctx) {
                                 menu_close = true;
@@ -1041,8 +1080,7 @@ impl App {
         };
         // egui works in points; the pixel math above is physical.
         let scale = entry.window.scale_factor() as f32;
-        entry.block_menu = Some((pane_id, block_id, (pos.0 / scale, pos.1 / scale)));
-        entry.window.request_redraw();
+        entry.open_menu(pane_id, block_id, (pos.0 / scale, pos.1 / scale));
     }
 
     /// Runs one block menu action for the window. The menu itself is
@@ -1182,6 +1220,8 @@ impl App {
         let Some(entry) = self.windows.get_mut(&window) else {
             return;
         };
+        // A new tab becomes the active tab: close the menu.
+        entry.block_menu = None;
         let metrics = entry.frame.metrics();
         let (width, height) = entry.renderer.size();
         let tab_bar = tab_bar_height(entry);
@@ -1222,9 +1262,11 @@ impl App {
     /// close path, which reaps the PTYs. When the strip becomes
     /// empty, the window closes.
     fn close_tab(&mut self, event_loop: &ActiveEventLoop, window: WindowId, tab: u64) {
-        let Some(entry) = self.windows.get(&window) else {
+        let Some(entry) = self.windows.get_mut(&window) else {
             return;
         };
+        // The closing tab can own the menu's pane: close the menu.
+        entry.block_menu = None;
         let panes = entry
             .tabs
             .tabs()
@@ -1244,6 +1286,8 @@ impl App {
             return;
         };
         if entry.tabs.select(tab) {
+            // A tab switch hides the menu's pane: close the menu.
+            entry.block_menu = None;
             entry.sync_window_title();
             entry.window.request_redraw();
         }
@@ -1260,6 +1304,8 @@ impl App {
         } else {
             entry.tabs.prev();
         }
+        // A tab switch hides the menu's pane: close the menu.
+        entry.block_menu = None;
         entry.sync_window_title();
         entry.window.request_redraw();
     }
@@ -1617,15 +1663,14 @@ impl ApplicationHandler<PoochaEvent> for App {
                                 // egui works in points; `cursor_pos`
                                 // is physical pixels.
                                 let scale = entry.window.scale_factor() as f32;
-                                entry.block_menu = Some((
+                                entry.open_menu(
                                     pane_id,
                                     block_id,
                                     (
                                         entry.cursor_pos.0 as f32 / scale,
                                         entry.cursor_pos.1 as f32 / scale,
                                     ),
-                                ));
-                                entry.window.request_redraw();
+                                );
                                 return;
                             }
                             if entry.block_menu.take().is_some() {
