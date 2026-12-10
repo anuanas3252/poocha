@@ -19,11 +19,12 @@ use poocha_window::winit::application::ApplicationHandler;
 use poocha_window::winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
 use poocha_window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use poocha_window::winit::window::WindowId;
+use poocha_window::{Key, KeyEvent, NamedKey};
 use poocha_window::{Mods as WinMods, MouseButtonKind, Window, WindowConfig, event_loop};
 use poocha_window::{encode_key, mouse_button};
 
 use crate::base64;
-use crate::layout::{CellRect, PaneId};
+use crate::layout::{CellRect, Direction, PaneId, SplitAxis};
 use crate::pane::{self, Pane};
 use crate::paths;
 use crate::tabs::TabStrip;
@@ -42,7 +43,11 @@ pub enum PoochaEvent {
     ClipboardSet { data: String },
     /// OSC 52 query: the program asks for the clipboard. Needs user
     /// consent (feature 13).
-    ClipboardQuery { window: WindowId, target: String },
+    ClipboardQuery {
+        window: WindowId,
+        pane: PaneId,
+        target: String,
+    },
     /// The child process of the pane ended.
     ChildExited { window: WindowId, pane: PaneId },
     /// The shell reported its working directory (OSC 7).
@@ -51,6 +56,100 @@ pub enum PoochaEvent {
         pane: PaneId,
         path: String,
     },
+}
+
+/// An action that a key press triggers in the app. A matched key
+/// never reaches the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppAction {
+    /// Opens a new tab.
+    NewTab,
+    /// Closes the focused pane. An empty tab closes; an empty strip
+    /// closes the window.
+    CloseTabOrPane,
+    /// Opens a new window.
+    NewWindow,
+    /// Activates the next tab.
+    NextTab,
+    /// Activates the previous tab.
+    PrevTab,
+    /// Moves the active tab one position forward.
+    MoveTabForward,
+    /// Moves the active tab one position backward.
+    MoveTabBackward,
+    /// Splits the focused pane side by side.
+    SplitRight,
+    /// Splits the focused pane stacked.
+    SplitDown,
+    /// Focuses the next pane in tree order.
+    NextPane,
+    /// Focuses the previous pane in tree order.
+    PrevPane,
+    /// Focuses the geometric neighbor in the direction.
+    FocusPane(Direction),
+}
+
+/// Matches a key press to an app action. Returns `None` when the key
+/// is not an app action; the key then goes to the terminal.
+///
+/// The matcher is platform-independent: the logo key or Ctrl+Shift
+/// together are the "command" modifiers for tab and window actions.
+/// Splits use Ctrl+Shift only. Pane focus uses Alt only.
+pub fn match_action(key: &KeyEvent, mods: &WinMods) -> Option<AppAction> {
+    match_logical_key(&key.logical_key, mods)
+}
+
+/// Matches a logical key. This function is separate from
+/// `match_action` so tests can build a `Key` without a full
+/// `KeyEvent` (winit has no public `KeyEvent` constructor).
+fn match_logical_key<S: AsRef<str>>(key: &Key<S>, mods: &WinMods) -> Option<AppAction> {
+    let command = mods.logo || (mods.ctrl && mods.shift);
+    let ctrl_shift = mods.ctrl && mods.shift;
+    match key {
+        Key::Character(text) => {
+            let text = text.as_ref();
+            // Shift changes the logical key: Ctrl+Shift+T is "T".
+            if command {
+                if text.eq_ignore_ascii_case("t") {
+                    return Some(AppAction::NewTab);
+                }
+                if text.eq_ignore_ascii_case("w") {
+                    return Some(AppAction::CloseTabOrPane);
+                }
+                if text.eq_ignore_ascii_case("n") {
+                    return Some(AppAction::NewWindow);
+                }
+            }
+            if ctrl_shift {
+                if text.eq_ignore_ascii_case("e") {
+                    return Some(AppAction::SplitRight);
+                }
+                if text.eq_ignore_ascii_case("o") {
+                    return Some(AppAction::SplitDown);
+                }
+                // Shift turns "]" into "}" and "[" into "{".
+                if text == "]" || text == "}" {
+                    return Some(AppAction::NextPane);
+                }
+                if text == "[" || text == "{" {
+                    return Some(AppAction::PrevPane);
+                }
+            }
+            None
+        }
+        Key::Named(named) => match named {
+            NamedKey::ArrowLeft if mods.alt => Some(AppAction::FocusPane(Direction::Left)),
+            NamedKey::ArrowRight if mods.alt => Some(AppAction::FocusPane(Direction::Right)),
+            NamedKey::ArrowUp if mods.alt => Some(AppAction::FocusPane(Direction::Up)),
+            NamedKey::ArrowDown if mods.alt => Some(AppAction::FocusPane(Direction::Down)),
+            NamedKey::ArrowRight if command => Some(AppAction::NextTab),
+            NamedKey::ArrowLeft if command => Some(AppAction::PrevTab),
+            NamedKey::PageDown if command => Some(AppAction::MoveTabForward),
+            NamedKey::PageUp if command => Some(AppAction::MoveTabBackward),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The whole application state.
@@ -79,8 +178,8 @@ struct WindowEntry {
     mods: WinMods,
     cursor_pos: (f64, f64),
     pressed: Option<CoreMouseButton>,
-    /// The OSC 52 target that waits for user consent.
-    consent_target: Option<String>,
+    /// The pane and the OSC 52 target that wait for user consent.
+    consent_target: Option<(PaneId, String)>,
     tabs: TabStrip,
     panes: HashMap<PaneId, Pane>,
 }
@@ -117,22 +216,41 @@ impl WindowEntry {
         }
     }
 
-    /// Sends a mouse event at the cursor cell to the writer thread of
-    /// the focused pane. The coordinates are pane-local.
-    fn send_mouse(&self, kind: MouseEventKind, button: CoreMouseButton, mods: CoreMods) {
+    /// Returns the pane of the active tab under the window pixel
+    /// position, with its cell rect. The tab bar strip has no pane.
+    fn pane_at(&self, x: f64, y: f64) -> Option<(PaneId, CellRect)> {
         let metrics = self.frame.metrics();
         let (width, height) = self.renderer.size();
         let tab_bar = tab_bar_height(self);
         let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
-        let tree = &self.tabs.active().tree;
-        let focused = tree.focus();
-        let layout = tree.layout(cols, rows);
-        let Some((_, rect)) = layout.iter().find(|(pane, _)| *pane == focused) else {
+        self.tabs
+            .active()
+            .tree
+            .layout(cols, rows)
+            .into_iter()
+            .find(|(_, rect)| {
+                let origin_x = rect.x as f32 * metrics.cell_width;
+                let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
+                let pixel_x = x as f32;
+                let pixel_y = y as f32;
+                pixel_x >= origin_x
+                    && pixel_x < origin_x + rect.cols as f32 * metrics.cell_width
+                    && pixel_y >= origin_y
+                    && pixel_y < origin_y + rect.rows as f32 * metrics.cell_height
+            })
+    }
+
+    /// Sends a mouse event to the pane under the cursor. The
+    /// coordinates are pane-local.
+    fn send_mouse(&self, kind: MouseEventKind, button: CoreMouseButton, mods: CoreMods) {
+        let Some((pane_id, rect)) = self.pane_at(self.cursor_pos.0, self.cursor_pos.1) else {
             return;
         };
+        let metrics = self.frame.metrics();
+        let tab_bar = tab_bar_height(self);
         let origin_x = rect.x as f32 * metrics.cell_width;
         let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
-        let Some(pane) = self.panes.get(&focused) else {
+        let Some(pane) = self.panes.get(&pane_id) else {
             return;
         };
         let col =
@@ -225,9 +343,11 @@ impl WindowEntry {
         };
 
         if consent != ConsentAnswer::None
-            && let Some(target) = self.consent_target.take()
-            && let Some(pane) = self.focused_pane()
+            && let Some((pane_id, target)) = self.consent_target.take()
+            && let Some(pane) = self.panes.get(&pane_id)
         {
+            // The reply goes to the querying pane, not the focused
+            // pane.
             let writer = pane.writer_tx.clone();
             let data = match consent {
                 ConsentAnswer::Allow => {
@@ -411,6 +531,9 @@ impl App {
             return;
         };
         if tab.tree.close(pane).is_some() {
+            // The remaining panes of the tab get the freed cells.
+            let (width, height) = entry.renderer.size();
+            entry.resize_panes(width, height);
             entry.window.request_redraw();
             return;
         }
@@ -423,6 +546,126 @@ impl App {
         self.windows.remove(&window_id);
         if self.windows.is_empty() {
             event_loop.exit();
+        }
+    }
+
+    /// Runs one app action for the window.
+    fn run_action(&mut self, event_loop: &ActiveEventLoop, window: WindowId, action: AppAction) {
+        match action {
+            AppAction::SplitRight => self.split_focused(window, SplitAxis::Vertical),
+            AppAction::SplitDown => self.split_focused(window, SplitAxis::Horizontal),
+            AppAction::NextPane => self.cycle_pane(window, 1),
+            AppAction::PrevPane => self.cycle_pane(window, -1),
+            AppAction::FocusPane(direction) => self.focus_direction(window, direction),
+            AppAction::CloseTabOrPane => {
+                let Some(entry) = self.windows.get(&window) else {
+                    return;
+                };
+                let pane = entry.tabs.active().tree.focus();
+                self.close_pane(event_loop, window, pane);
+            }
+            // Task 6 wires the tab and window actions.
+            AppAction::NewTab
+            | AppAction::NewWindow
+            | AppAction::NextTab
+            | AppAction::PrevTab
+            | AppAction::MoveTabForward
+            | AppAction::MoveTabBackward => {}
+        }
+    }
+
+    /// Splits the focused pane of the active tab. The new pane takes
+    /// the second half, gets focus, and runs a shell in the working
+    /// directory of the previously focused pane.
+    fn split_focused(&mut self, window: WindowId, axis: SplitAxis) {
+        let (config, _) = self.load_config();
+        let proxy = self.proxy.clone();
+        let start = self.start;
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let metrics = entry.frame.metrics();
+        let (width, height) = entry.renderer.size();
+        let tab_bar = tab_bar_height(entry);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        let (new_id, rect) = {
+            let tab = entry.tabs.active_mut();
+            let new_id = tab.tree.split(tab.tree.focus(), axis);
+            let layout = tab.tree.layout(cols, rows);
+            let Some((_, rect)) = layout.iter().find(|(pane, _)| *pane == new_id) else {
+                return;
+            };
+            (new_id, *rect)
+        };
+        let cwd = entry
+            .focused_pane()
+            .and_then(|pane| pane.cwd.borrow().clone());
+        let pane = match pane::spawn(
+            window,
+            new_id,
+            rect.rows.max(1),
+            rect.cols.max(1),
+            (rect.cols as f32 * metrics.cell_width) as usize,
+            (rect.rows as f32 * metrics.cell_height) as usize,
+            cwd,
+            config.scrollback_limit,
+            proxy,
+            entry.frame.share(),
+            start,
+        ) {
+            Ok(pane) => pane,
+            Err(error) => {
+                // The PTY spawn failed: roll the split back.
+                entry.tabs.active_mut().tree.close(new_id);
+                eprintln!("poocha: {error}");
+                return;
+            }
+        };
+        entry.panes.insert(new_id, pane);
+        // The model does not move focus on split. The app moves it
+        // to the new pane (Ghostty and Kitty behavior).
+        entry.tabs.active_mut().tree.set_focus(new_id);
+        // The rects of the other panes of the tab changed.
+        entry.resize_panes(width, height);
+        entry.window.request_redraw();
+    }
+
+    /// Moves the focus along the panes of the active tab in tree
+    /// order. `delta` is 1 or -1. The move wraps around.
+    fn cycle_pane(&mut self, window: WindowId, delta: isize) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let tree = &mut entry.tabs.active_mut().tree;
+        let panes = tree.panes();
+        if panes.len() < 2 {
+            return;
+        }
+        let index = panes
+            .iter()
+            .position(|pane| *pane == tree.focus())
+            .unwrap_or(0);
+        let next = (index as isize + delta).rem_euclid(panes.len() as isize) as usize;
+        let _ = tree.set_focus(panes[next]);
+        entry.window.request_redraw();
+    }
+
+    /// Moves the focus to the geometric neighbor in the direction.
+    fn focus_direction(&mut self, window: WindowId, direction: Direction) {
+        let Some(entry) = self.windows.get_mut(&window) else {
+            return;
+        };
+        let metrics = entry.frame.metrics();
+        let (width, height) = entry.renderer.size();
+        let tab_bar = tab_bar_height(entry);
+        let (rows, cols) = grid_cells(&metrics, width, height, tab_bar);
+        if entry
+            .tabs
+            .active_mut()
+            .tree
+            .focus_direction(direction, cols, rows)
+        {
+            entry.window.request_redraw();
         }
     }
 
@@ -514,11 +757,15 @@ impl ApplicationHandler<PoochaEvent> for App {
                     let _ = board.set_text(text);
                 }
             }
-            PoochaEvent::ClipboardQuery { window, target } => {
+            PoochaEvent::ClipboardQuery {
+                window,
+                pane,
+                target,
+            } => {
                 let Some(entry) = self.windows.get_mut(&window) else {
                     return;
                 };
-                entry.consent_target = Some(target.clone());
+                entry.consent_target = Some((pane, target.clone()));
                 entry.overlay.clipboard_consent = Some(ClipboardConsent {
                     target: target.chars().next().unwrap_or('c'),
                 });
@@ -567,6 +814,9 @@ impl ApplicationHandler<PoochaEvent> for App {
         let Some(entry) = self.windows.get_mut(&window_id) else {
             return;
         };
+        // A matched app action runs after the entry borrow ends
+        // (the action dispatch needs the whole app).
+        let mut action = None;
         match event {
             WindowEvent::RedrawRequested => entry.render_frame(),
             WindowEvent::Resized(size) => {
@@ -582,17 +832,22 @@ impl ApplicationHandler<PoochaEvent> for App {
                 if consumed || event.state != ElementState::Pressed {
                     return;
                 }
-                let Some(pane) = entry.focused_pane() else {
-                    return;
-                };
-                let application_cursor = pane
-                    .terminal
-                    .lock()
-                    .expect("terminal mutex")
-                    .modes()
-                    .application_cursor;
-                if let Some(bytes) = encode_key(&event, entry.mods, application_cursor) {
-                    let _ = pane.writer_tx.send(bytes);
+                if let Some(matched) = match_action(&event, &entry.mods) {
+                    // The terminal never sees a matched key.
+                    action = Some(matched);
+                } else {
+                    let Some(pane) = entry.focused_pane() else {
+                        return;
+                    };
+                    let application_cursor = pane
+                        .terminal
+                        .lock()
+                        .expect("terminal mutex")
+                        .modes()
+                        .application_cursor;
+                    if let Some(bytes) = encode_key(&event, entry.mods, application_cursor) {
+                        let _ = pane.writer_tx.send(bytes);
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -618,6 +873,15 @@ impl ApplicationHandler<PoochaEvent> for App {
                 match button_state {
                     ElementState::Pressed => {
                         entry.pressed = Some(core);
+                        // A left press focuses the pane under the
+                        // cursor.
+                        if core == CoreMouseButton::Left
+                            && let Some((pane_id, _)) =
+                                entry.pane_at(entry.cursor_pos.0, entry.cursor_pos.1)
+                            && entry.tabs.active_mut().tree.set_focus(pane_id)
+                        {
+                            entry.window.request_redraw();
+                        }
                         entry.send_mouse(MouseEventKind::Press, core, mods);
                     }
                     ElementState::Released => {
@@ -692,6 +956,9 @@ impl ApplicationHandler<PoochaEvent> for App {
                 }
             }
             _ => {}
+        }
+        if let Some(action) = action {
+            self.run_action(event_loop, window_id, action);
         }
     }
 
@@ -798,5 +1065,134 @@ fn core_button(kind: MouseButtonKind) -> Option<CoreMouseButton> {
         MouseButtonKind::Middle => Some(CoreMouseButton::Middle),
         MouseButtonKind::Right => Some(CoreMouseButton::Right),
         MouseButtonKind::Other => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poocha_window::winit::keyboard::{Key, NamedKey};
+
+    // winit has no public `KeyEvent` constructor, so the tests call
+    // `match_logical_key` with a `Key`, like the `encode_logical_key`
+    // tests in poocha-window.
+    fn character(c: char) -> Key<&'static str> {
+        let text: &'static str = Box::leak(c.to_string().into_boxed_str());
+        Key::Character(text)
+    }
+
+    fn named(named: NamedKey) -> Key<&'static str> {
+        Key::Named(named)
+    }
+
+    #[test]
+    fn ctrl_shift_t_is_new_tab() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('t'), &mods),
+            Some(AppAction::NewTab)
+        );
+    }
+
+    #[test]
+    fn plain_t_is_not_an_action() {
+        assert_eq!(
+            match_logical_key(&character('t'), &WinMods::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_e_splits_right() {
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('e'), &mods),
+            Some(AppAction::SplitRight)
+        );
+    }
+
+    #[test]
+    fn alt_right_focuses_right() {
+        let mods = WinMods {
+            alt: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowRight), &mods),
+            Some(AppAction::FocusPane(Direction::Right))
+        );
+    }
+
+    #[test]
+    fn cmd_t_is_new_tab_on_macos() {
+        // The matcher is platform-independent: the logo key counts as
+        // the command modifier on every platform.
+        let mods = WinMods {
+            logo: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('t'), &mods),
+            Some(AppAction::NewTab)
+        );
+    }
+
+    #[test]
+    fn shifted_logical_keys_still_match() {
+        // Shift changes the logical key: Ctrl+Shift+E is "E" and
+        // Ctrl+Shift+] is "}" on a US layout.
+        let mods = WinMods {
+            ctrl: true,
+            shift: true,
+            ..WinMods::default()
+        };
+        assert_eq!(
+            match_logical_key(&character('E'), &mods),
+            Some(AppAction::SplitRight)
+        );
+        assert_eq!(
+            match_logical_key(&character('}'), &mods),
+            Some(AppAction::NextPane)
+        );
+        assert_eq!(
+            match_logical_key(&character('{'), &mods),
+            Some(AppAction::PrevPane)
+        );
+    }
+
+    #[test]
+    fn logo_alone_does_not_split() {
+        // Splits use Ctrl+Shift only, not the logo key.
+        let mods = WinMods {
+            logo: true,
+            ..WinMods::default()
+        };
+        assert_eq!(match_logical_key(&character('e'), &mods), None);
+    }
+
+    #[test]
+    fn ctrl_without_shift_is_not_an_action() {
+        let mods = WinMods {
+            ctrl: true,
+            ..WinMods::default()
+        };
+        assert_eq!(match_logical_key(&character('t'), &mods), None);
+        assert_eq!(match_logical_key(&character('e'), &mods), None);
+    }
+
+    #[test]
+    fn plain_arrow_is_not_an_action() {
+        assert_eq!(
+            match_logical_key(&named(NamedKey::ArrowRight), &WinMods::default()),
+            None
+        );
     }
 }

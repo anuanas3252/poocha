@@ -5,12 +5,10 @@
 
 mod app;
 mod base64;
-// Task 4 uses this module. Task 5 uses the split and focus methods.
-#[allow(dead_code)]
 mod layout;
 mod pane;
 mod paths;
-// Task 4 uses this module. Task 6 uses the tab switch methods.
+// Task 5 uses this module. Task 6 uses the tab switch methods.
 #[allow(dead_code)]
 mod tabs;
 

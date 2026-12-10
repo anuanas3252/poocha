@@ -12,6 +12,10 @@ pub struct Mods {
     pub shift: bool,
     pub alt: bool,
     pub ctrl: bool,
+    /// The logo key (Super on Linux and Windows, Command on macOS).
+    /// The key encoder ignores it: the encoded bytes use shift, alt,
+    /// and ctrl only.
+    pub logo: bool,
 }
 
 impl Mods {
@@ -21,6 +25,7 @@ impl Mods {
             shift: modifiers.shift_key(),
             alt: modifiers.alt_key(),
             ctrl: modifiers.control_key(),
+            logo: modifiers.super_key(),
         }
     }
 }

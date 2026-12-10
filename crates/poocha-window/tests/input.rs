@@ -41,6 +41,17 @@ fn alt_a_sends_escape_prefix() {
 }
 
 #[test]
+fn logo_does_not_change_encoding() {
+    // The encoded bytes use shift, alt, and ctrl only.
+    let mods = Mods {
+        logo: true,
+        ..Mods::default()
+    };
+    let bytes = encode_logical_key(&character('a'), mods, false).unwrap();
+    assert_eq!(bytes, b"a");
+}
+
+#[test]
 fn enter_and_tab() {
     let enter = Key::<&'static str>::Named(NamedKey::Enter);
     assert_eq!(

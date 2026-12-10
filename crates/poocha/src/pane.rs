@@ -133,8 +133,11 @@ pub fn spawn(
                                 let _ = proxy.send_event(PoochaEvent::ClipboardSet { data });
                             }
                             TerminalEvent::ClipboardQuery { target } => {
-                                let _ = proxy
-                                    .send_event(PoochaEvent::ClipboardQuery { window, target });
+                                let _ = proxy.send_event(PoochaEvent::ClipboardQuery {
+                                    window,
+                                    pane,
+                                    target,
+                                });
                             }
                             // Later plans use Progress and PointerShape.
                             TerminalEvent::Progress { .. } | TerminalEvent::PointerShape(_) => {}
