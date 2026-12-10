@@ -117,8 +117,15 @@ impl TabStrip {
         }
         if index < self.active {
             self.active -= 1;
-        } else if index == self.active && self.active >= self.tabs.len() {
-            self.active = self.tabs.len() - 1;
+        } else if index == self.active {
+            if index > 0 {
+                // The left neighbor becomes active.
+                self.active = index - 1;
+            } else {
+                // No left neighbor: the tab now at `index` (the
+                // former right neighbor) becomes active.
+                self.active = 0;
+            }
         }
         Some(self.tabs[self.active].id)
     }
@@ -226,6 +233,19 @@ mod tests {
         let active = strip.close(_c);
         assert_eq!(active, Some(b));
         assert_eq!(strip.active().id, b);
+    }
+
+    #[test]
+    fn close_middle_active_tab_activates_left_neighbor() {
+        let mut strip = TabStrip::new();
+        let a = strip.active().id;
+        let b = strip.new_tab();
+        let _c = strip.new_tab();
+        strip.select(b);
+        let active = strip.close(b);
+        assert_eq!(active, Some(a));
+        assert_eq!(strip.active().id, a);
+        assert_eq!(strip.tabs().len(), 2);
     }
 
     #[test]
