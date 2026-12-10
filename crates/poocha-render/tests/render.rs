@@ -76,7 +76,7 @@ fn snapshot(text: &str) -> poocha_core::terminal::Snapshot {
 fn builder_draws_text_and_the_cursor() {
     let mut builder = builder();
     let snapshot = snapshot("hello");
-    let quads = builder.build(&snapshot, &theme(), true);
+    let quads = builder.build(&snapshot, &theme(), true, (0.0, 0.0));
     // Each glyph of "hello" makes one quad, plus the cursor.
     assert!(quads.len() >= 6, "quads: {}", quads.len());
     // Glyph quads use the default foreground color.
@@ -92,7 +92,7 @@ fn builder_draws_cell_backgrounds() {
     let mut builder = builder();
     // Red background on the first cell.
     let snapshot = snapshot("\x1b[41mAB\x1b[0m");
-    let quads = builder.build(&snapshot, &theme(), false);
+    let quads = builder.build(&snapshot, &theme(), false, (0.0, 0.0));
     let backgrounds: Vec<_> = quads
         .iter()
         .filter(|quad| quad.color == rgba(204, 0, 0))
@@ -105,7 +105,7 @@ fn builder_draws_underlines() {
     let mut builder = builder();
     // SGR 4 is underline on.
     let snapshot = snapshot("\x1b[4mAB\x1b[0m");
-    let quads = builder.build(&snapshot, &theme(), false);
+    let quads = builder.build(&snapshot, &theme(), false, (0.0, 0.0));
     // Two glyphs and two underline decorations.
     assert!(quads.len() >= 4, "quads: {}", quads.len());
 }
@@ -114,7 +114,7 @@ fn builder_draws_underlines() {
 fn builder_draws_box_drawing_sprites() {
     let mut builder = builder();
     let snapshot = snapshot("┌─┐");
-    let quads = builder.build(&snapshot, &theme(), false);
+    let quads = builder.build(&snapshot, &theme(), false, (0.0, 0.0));
     assert!(quads.len() >= 3, "quads: {}", quads.len());
 }
 
@@ -123,7 +123,7 @@ fn builder_respects_hidden_style() {
     let mut builder = builder();
     // SGR 8 is hidden.
     let snapshot = snapshot("\x1b[8mAB\x1b[0m");
-    let quads = builder.build(&snapshot, &theme(), false);
+    let quads = builder.build(&snapshot, &theme(), false, (0.0, 0.0));
     assert!(quads.is_empty(), "hidden text draws nothing: {quads:?}");
 }
 
@@ -133,7 +133,7 @@ fn inverse_swaps_the_colors() {
     // SGR 7 is inverse.
     let snapshot = snapshot("\x1b[7mA\x1b[0m");
     let theme = theme();
-    let quads = builder.build(&snapshot, &theme, false);
+    let quads = builder.build(&snapshot, &theme, false, (0.0, 0.0));
     // Background quad in the old foreground, glyph in the old
     // background.
     let bg = quads
@@ -146,4 +146,40 @@ fn inverse_swaps_the_colors() {
         .find(|quad| quad.color == theme.background)
         .expect("inverse glyph");
     assert!(glyph.height > 0.0);
+}
+
+#[test]
+fn shared_builders_share_the_atlas() {
+    let builder = builder();
+    let mut a = builder.share();
+    let mut b = builder.share();
+    let snapshot = snapshot("hello");
+    a.build(&snapshot, &theme(), false, (0.0, 0.0));
+    // The first build uploads the glyphs once.
+    assert!(!a.atlas_mut().take_uploads().is_empty());
+    // The same build again uploads nothing.
+    a.build(&snapshot, &theme(), false, (0.0, 0.0));
+    assert!(a.atlas_mut().take_uploads().is_empty());
+    // `b` shares the atlas: the same snapshot uploads nothing new.
+    b.build(&snapshot, &theme(), false, (0.0, 0.0));
+    assert!(b.atlas_mut().take_uploads().is_empty());
+}
+
+#[test]
+fn build_offsets_quads_by_the_origin() {
+    let mut builder = builder();
+    let snapshot = snapshot("hi");
+    let theme = theme();
+    let base = builder.build(&snapshot, &theme, true, (0.0, 0.0));
+    let moved = builder.build(&snapshot, &theme, true, (10.0, 20.0));
+    assert_eq!(base.len(), moved.len());
+    for (base, moved) in base.iter().zip(moved.iter()) {
+        assert_eq!(moved.x, base.x + 10.0);
+        assert_eq!(moved.y, base.y + 20.0);
+        assert_eq!(moved.width, base.width);
+        assert_eq!(moved.height, base.height);
+        assert_eq!(moved.u, base.u);
+        assert_eq!(moved.v, base.v);
+        assert_eq!(moved.color, base.color);
+    }
 }

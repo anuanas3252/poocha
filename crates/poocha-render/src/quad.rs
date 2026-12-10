@@ -1,6 +1,9 @@
 //! Builds draw quads from a terminal snapshot. Pure logic: the tests
 //! need no GPU.
 
+use std::cell::{Ref, RefCell};
+use std::rc::Rc;
+
 use poocha_core::terminal::{Color, Cursor, Row, Snapshot, Style, Underline};
 use poocha_font::{Bitmap, FontLibrary, sprite};
 
@@ -77,12 +80,12 @@ pub fn rgba(r: u8, g: u8, b: u8) -> [f32; 4] {
     ]
 }
 
-/// The frame builder. Owns the font library and the atlas. Rebuild
-/// the quads each frame.
+/// The frame builder. Shares the font library and the atlas with the
+/// builders from `share`. Rebuild the quads each frame.
 pub struct FrameBuilder {
-    fonts: FontLibrary,
+    fonts: Rc<RefCell<FontLibrary>>,
     metrics: CellMetrics,
-    atlas: Atlas,
+    atlas: Rc<RefCell<Atlas>>,
     /// Glyph size in pixels. Changes with the config font size.
     size_px: f32,
 }
@@ -94,10 +97,21 @@ impl FrameBuilder {
         let mut atlas = Atlas::new(1024, 1024);
         atlas.reserve_white_pixel();
         FrameBuilder {
-            fonts,
+            fonts: Rc::new(RefCell::new(fonts)),
             metrics,
-            atlas,
+            atlas: Rc::new(RefCell::new(atlas)),
             size_px,
+        }
+    }
+
+    /// A second builder that shares the font library and the atlas.
+    /// The metrics and the size are copies.
+    pub fn share(&self) -> FrameBuilder {
+        FrameBuilder {
+            fonts: Rc::clone(&self.fonts),
+            metrics: self.metrics,
+            atlas: Rc::clone(&self.atlas),
+            size_px: self.size_px,
         }
     }
 
@@ -109,27 +123,37 @@ impl FrameBuilder {
     /// Changes the font size and rebuilds the metrics and atlas.
     pub fn set_size(&mut self, size_px: f32) {
         self.size_px = size_px;
-        self.metrics = CellMetrics::new(&self.fonts, size_px);
-        self.atlas = Atlas::new(1024, 1024);
-        self.atlas.reserve_white_pixel();
+        self.metrics = CellMetrics::new(&self.fonts.borrow(), size_px);
+        // Replace the shared atlas in place, so the other builders
+        // from `share` see the reset too.
+        let mut atlas = Atlas::new(1024, 1024);
+        atlas.reserve_white_pixel();
+        *self.atlas.borrow_mut() = atlas;
     }
 
     /// The atlas, for the renderer upload pass.
-    pub fn atlas(&self) -> &Atlas {
-        &self.atlas
+    pub fn atlas(&self) -> Ref<'_, Atlas> {
+        self.atlas.borrow()
     }
 
     /// The atlas, mutable.
-    pub fn atlas_mut(&mut self) -> &mut Atlas {
-        &mut self.atlas
+    pub fn atlas_mut(&self) -> std::cell::RefMut<'_, Atlas> {
+        self.atlas.borrow_mut()
     }
 
     /// Builds the quads for one frame. `cursor` is the cursor position
-    /// and visibility. Returns the quads in draw order: backgrounds,
-    /// glyphs, decorations, cursor.
-    pub fn build(&mut self, snapshot: &Snapshot, theme: &Theme, cursor: bool) -> Vec<Quad> {
-        if self.atlas.was_reset() {
-            self.atlas.clear_reset();
+    /// and visibility. `origin` is the pixel offset of the pane in the
+    /// window. Returns the quads in draw order: backgrounds, glyphs,
+    /// decorations, cursor.
+    pub fn build(
+        &mut self,
+        snapshot: &Snapshot,
+        theme: &Theme,
+        cursor: bool,
+        origin: (f32, f32),
+    ) -> Vec<Quad> {
+        if self.atlas.borrow().was_reset() {
+            self.atlas.borrow_mut().clear_reset();
         }
         let mut quads = Vec::with_capacity(snapshot.rows.len() * 16);
         let mut decorations = Vec::new();
@@ -141,6 +165,10 @@ impl FrameBuilder {
         if cursor {
             let quad = self.cursor_quad(&snapshot.cursor, theme);
             quads.push(quad);
+        }
+        for quad in &mut quads {
+            quad.x += origin.0;
+            quad.y += origin.1;
         }
         quads
     }
@@ -237,31 +265,34 @@ impl FrameBuilder {
                 };
                 if let Some(bitmap) =
                     sprite::draw(character, cell_w as u32, cell_h as u32, thickness)
-                    && let Some(entry) = self.atlas.entry(key, &bitmap)
                 {
-                    let (fg, _) = resolve_colors(&cell.style, theme);
-                    let (u, v) = self.uv(&entry);
-                    // Sprites fill the cell; they are placed by
-                    // the cell corner, not the baseline.
-                    decorations.push(Quad {
-                        x,
-                        y,
-                        width: cell_w,
-                        height: cell_h,
-                        u,
-                        v,
-                        color: fg,
-                    });
+                    let entry = self.atlas.borrow_mut().entry(key, &bitmap);
+                    if let Some(entry) = entry {
+                        let (fg, _) = resolve_colors(&cell.style, theme);
+                        let (u, v) = self.uv(&entry);
+                        // Sprites fill the cell; they are placed by
+                        // the cell corner, not the baseline.
+                        decorations.push(Quad {
+                            x,
+                            y,
+                            width: cell_w,
+                            height: cell_h,
+                            u,
+                            v,
+                            color: fg,
+                        });
+                    }
                 }
             }
             self.build_decoration(cell, x, y, theme, decorations);
         }
 
         // Shape the run. Clusters map back to cells by byte offset.
-        let shaped =
-            self.fonts
-                .primary()
-                .shape(&text, poocha_font::Direction::LeftToRight, self.size_px);
+        let shaped = self.fonts.borrow().primary().shape(
+            &text,
+            poocha_font::Direction::LeftToRight,
+            self.size_px,
+        );
         for glyph in shaped {
             // Find the cell whose text contains this cluster.
             let cell_index = cell_offsets
@@ -279,7 +310,7 @@ impl FrameBuilder {
             if glyph.glyph_id == 0 {
                 continue;
             }
-            let face_index = character.map_or(0, |c| self.fonts.face_for(c));
+            let face_index = character.map_or(0, |c| self.fonts.borrow_mut().face_for(c));
             let key = GlyphKey::Glyph {
                 face: face_index as u16,
                 glyph: glyph.glyph_id,
@@ -287,12 +318,14 @@ impl FrameBuilder {
             };
             let bitmap = self
                 .fonts
+                .borrow()
                 .face(face_index)
                 .rasterize(glyph.glyph_id, self.size_px);
             let Some(bitmap) = bitmap else {
                 continue;
             };
-            let Some(entry) = self.atlas.entry(key, &bitmap) else {
+            let entry = self.atlas.borrow_mut().entry(key, &bitmap);
+            let Some(entry) = entry else {
                 continue;
             };
             if entry.width == 0 {
@@ -345,7 +378,8 @@ impl FrameBuilder {
                 thickness: thickness as u16,
             };
             let bitmap = decoration_bitmap(cell.style.underline, cell_w as u32, thickness);
-            if let Some(entry) = self.atlas.entry(key, &bitmap) {
+            let entry = self.atlas.borrow_mut().entry(key, &bitmap);
+            if let Some(entry) = entry {
                 let color = if cell.style.underline_color == Color::Default {
                     fg
                 } else {
@@ -401,13 +435,14 @@ impl FrameBuilder {
     }
 
     fn white_uv(&self) -> (f32, f32) {
-        let (x, y) = self.atlas.white_pixel();
-        let (w, h) = self.atlas.size();
+        let atlas = self.atlas.borrow();
+        let (x, y) = atlas.white_pixel();
+        let (w, h) = atlas.size();
         ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)
     }
 
     fn uv(&self, entry: &AtlasEntry) -> (f32, f32) {
-        let (w, h) = self.atlas.size();
+        let (w, h) = self.atlas.borrow().size();
         (
             (entry.x as f32 + 0.5) / w as f32,
             (entry.y as f32 + 0.5) / h as f32,

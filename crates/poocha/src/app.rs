@@ -272,7 +272,7 @@ impl App {
         let Some(window) = &self.window else { return };
         let Some(state) = &mut self.state else { return };
         let snapshot = state.terminal.lock().expect("terminal mutex").snapshot();
-        let quads = state.frame.build(&snapshot, &state.theme, true);
+        let quads = state.frame.build(&snapshot, &state.theme, true, (0.0, 0.0));
         let uploads = state.frame.atlas_mut().take_uploads();
         state.renderer.upload_atlas(&uploads);
 
