@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poocha_config::{Config, ConfigError, load};
 use poocha_core::terminal::{
-    BlockTracker, Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind, MouseTracking,
-    Row, ScreenKind, Terminal, TerminalEvent,
+    BlockTracker, ClickMode, Mods as CoreMods, MouseButton as CoreMouseButton, MouseEventKind,
+    MouseTracking, Row, ScreenKind, Terminal, TerminalEvent,
 };
 use poocha_render::{CellMetrics, FrameBuilder, Renderer, Theme, backends, rgba, wgpu};
 use poocha_ui::blockmenu::{self, BlockMenuAction, BlockMenuData};
@@ -241,6 +241,9 @@ struct WindowEntry {
     mods: WinMods,
     cursor_pos: (f64, f64),
     pressed: Option<CoreMouseButton>,
+    /// The window pixel position of the current press. A release far
+    /// from it is a drag, not a click (see `CLICK_DRAG_MAX_PX`).
+    press_pos: Option<(f64, f64)>,
     /// Sub-line remainder of touchpad pixel deltas. One whole line
     /// is one cell height of pixels.
     wheel_pixels: f64,
@@ -392,6 +395,36 @@ impl WindowEntry {
         let result = terminal.blocks_mut().collapse(id, !collapsed);
         keep_command_row_visible(&mut terminal, id);
         result
+    }
+
+    /// Click to move the readline cursor (OSC 133 `cl=line`): a left
+    /// release without a drag inside the input region of the open
+    /// block sends the matching arrow keys to the shell. Does nothing
+    /// in any other state: the click stays a plain click.
+    fn click_move_cursor(&self) {
+        let focused = self.tabs.active().tree.focus();
+        let Some((pane_id, rect)) = self.pane_at(self.cursor_pos.0, self.cursor_pos.1) else {
+            return;
+        };
+        if pane_id != focused {
+            return;
+        }
+        let metrics = self.frame.metrics();
+        let tab_bar = tab_bar_height(self);
+        let origin_x = rect.x as f32 * metrics.cell_width;
+        let origin_y = tab_bar + rect.y as f32 * metrics.cell_height;
+        let col = ((self.cursor_pos.0 as f32 - origin_x).max(0.0) / metrics.cell_width) as usize;
+        let row = ((self.cursor_pos.1 as f32 - origin_y).max(0.0) / metrics.cell_height) as usize;
+        let Some(pane) = self.panes.get(&pane_id) else {
+            return;
+        };
+        let bytes = {
+            let terminal = pane.terminal.lock().expect("terminal mutex");
+            click_move_bytes(&terminal, (row, col))
+        };
+        if let Some(bytes) = bytes {
+            let _ = pane.writer_tx.send(bytes);
+        }
     }
 
     /// The block menu target at a window pixel position: the pane and
@@ -857,6 +890,7 @@ impl App {
             mods: WinMods::default(),
             cursor_pos: (0.0, 0.0),
             pressed: None,
+            press_pos: None,
             wheel_pixels: 0.0,
             consent_target: None,
             block_menu: None,
@@ -1699,6 +1733,7 @@ impl ApplicationHandler<PoochaEvent> for App {
                             entry.window.request_redraw();
                         } else {
                             entry.pressed = Some(core);
+                            entry.press_pos = Some(entry.cursor_pos);
                             entry.send_mouse(MouseEventKind::Press, core, mods);
                         }
                     }
@@ -1706,8 +1741,20 @@ impl ApplicationHandler<PoochaEvent> for App {
                         // Send the release only when the press went to
                         // the program. A stripe-consumed press left
                         // `pressed` empty, so its release is dropped.
+                        let press_pos = entry.press_pos.take();
                         if entry.pressed.take() == Some(core) {
                             entry.send_mouse(MouseEventKind::Release, core, mods);
+                            // Click to move the cursor (`cl=line`): a
+                            // left release without a drag. The helper
+                            // checks the other conditions (primary
+                            // screen, focused pane, no mouse tracking).
+                            let dragged = press_pos.is_some_and(|pos| {
+                                (pos.0 - entry.cursor_pos.0).abs() > CLICK_DRAG_MAX_PX
+                                    || (pos.1 - entry.cursor_pos.1).abs() > CLICK_DRAG_MAX_PX
+                            });
+                            if core == CoreMouseButton::Left && !dragged {
+                                entry.click_move_cursor();
+                            }
                         }
                     }
                 }
@@ -1849,6 +1896,9 @@ const STRIPE_WIDTH: f32 = 3.0;
 const STRIPE_ZONE_WIDTH: f32 = 8.0;
 /// The size of the collapse marker square in pixels.
 const MARKER_SIZE: f32 = 6.0;
+/// The drag threshold in pixels: a release farther than this from the
+/// press is a drag, not a click, and does not move the cursor.
+const CLICK_DRAG_MAX_PX: f64 = 5.0;
 
 /// The block id of a visible snapshot row, or `None` when the row is
 /// out of range or has no block.
@@ -1945,6 +1995,132 @@ fn stripe_color(exit_status: Option<i32>) -> [f32; 4] {
         Some(0) => rgba(80, 200, 80),
         Some(_) => rgba(220, 60, 60),
     }
+}
+
+/// The arrow keys that move the readline cursor to the clicked cell
+/// (click to move the cursor, OSC 133 `cl=line`). `target` is the
+/// clicked cell (row, column) in screen coordinates. Returns `None`
+/// unless every condition holds: the primary screen is active, the
+/// program does not track the mouse, the shell declared `cl=line`,
+/// the open block waits for input (no command runs), the shell sent a
+/// B mark, and the view is at the bottom with no collapsed rows
+/// hidden (only then do the screen coordinates match the snapshot
+/// rows). A zero-cell move returns `None`: there is nothing to send.
+fn click_move_bytes(terminal: &Terminal, target: (usize, usize)) -> Option<Vec<u8>> {
+    if terminal.screens().active_kind() != ScreenKind::Primary {
+        return None;
+    }
+    let modes = terminal.modes();
+    if modes.mouse_tracking != MouseTracking::Off {
+        return None;
+    }
+    if terminal.blocks().click_mode() != ClickMode::Line {
+        return None;
+    }
+    // A running command owns the input: the open block only counts
+    // before its output starts.
+    let open = terminal.blocks().open_id()?;
+    if terminal.blocks().get(open)?.start_time_ms.is_some() {
+        return None;
+    }
+    // The block rows are absolute history rows; `total_pushed` turns
+    // them into screen rows.
+    let input_row = terminal
+        .blocks()
+        .open_input_row()?
+        .checked_sub(terminal.scrollback().total_pushed())?;
+    let input_col = terminal.blocks().open_input_col()?;
+    let snapshot = terminal.snapshot();
+    if snapshot.view_offset != 0
+        || !snapshot.cursor_visible
+        || snapshot.rows.len() != terminal.size().rows
+    {
+        return None;
+    }
+    let cols = terminal.size().cols;
+    let input_start = input_row * cols + input_col;
+    let cursor = (snapshot.cursor.row, snapshot.cursor.col);
+    let (left, count) = click_move_keys(&snapshot.rows, input_start, cursor, target)?;
+    if count == 0 {
+        return None;
+    }
+    let keys = match (left, modes.application_cursor) {
+        (true, true) => "\x1bOD",
+        (true, false) => "\x1b[D",
+        (false, true) => "\x1bOC",
+        (false, false) => "\x1b[C",
+    };
+    let mut bytes = Vec::with_capacity(keys.len() * count);
+    for _ in 0..count {
+        bytes.extend_from_slice(keys.as_bytes());
+    }
+    Some(bytes)
+}
+
+/// The arrow-key count and direction to move the cursor from `cur`
+/// (row, column) to `target` (row, column) inside the input region.
+/// `rows` are the visible rows of the live view. `input_start` is the
+/// linear cell index of the first input cell (`row * cols + col` of
+/// the B mark), so the prompt text on the first input row does not
+/// count. The input region runs from the input start over the wrapped
+/// rows (a row with `wrapped` continues on the next row) and ends one
+/// cell past the last non-empty cell of the last input row; a target
+/// past the end clamps to the end. Positions count cells, row-major.
+/// Returns `(left, count)`, or `None` when the cursor or the target
+/// is outside the input region.
+fn click_move_keys(
+    rows: &[Row],
+    input_start: usize,
+    cur: (usize, usize),
+    target: (usize, usize),
+) -> Option<(bool, usize)> {
+    let cols = rows.first()?.cells.len();
+    if cols == 0 {
+        return None;
+    }
+    let input_row = input_start / cols;
+    let input_col = input_start % cols;
+    // The last input row: the end of the wrapped chain.
+    let mut last_row = input_row;
+    while rows.get(last_row).is_some_and(|row| row.wrapped) {
+        last_row += 1;
+    }
+    if last_row >= rows.len() {
+        return None;
+    }
+    // The cursor must be in the region.
+    let (cur_row, cur_col) = cur;
+    if cur_row < input_row || cur_row > last_row || cur_col >= cols {
+        return None;
+    }
+    if cur_row == input_row && cur_col < input_col {
+        return None;
+    }
+    // The target must be in the region. The prompt text left of the
+    // input start on the first row is not input.
+    let (target_row, target_col) = (target.0, target.1.min(cols - 1));
+    if target_row < input_row || target_row > last_row {
+        return None;
+    }
+    if target_row == input_row && target_col < input_col {
+        return None;
+    }
+    // The input end: one cell past the last non-empty cell of the
+    // last input row, never left of the region start on that row.
+    let start_col = if last_row == input_row { input_col } else { 0 };
+    let last_non_empty = rows[last_row].cells[start_col..]
+        .iter()
+        .rposition(|cell| !cell.text.trim().is_empty())
+        .map(|index| start_col + index);
+    let end_col = last_non_empty.map_or(start_col, |index| index + 1);
+    let input_end = last_row * cols + end_col;
+    let cur_pos = cur_row * cols + cur_col;
+    let target_pos = (target_row * cols + target_col).min(input_end);
+    Some(if target_pos < cur_pos {
+        (true, cur_pos - target_pos)
+    } else {
+        (false, target_pos - cur_pos)
+    })
 }
 
 /// Builds the command for a new pane: the user's shell in `cwd`, with
@@ -2491,7 +2667,7 @@ mod tests {
     #[test]
     fn toggle_skips_the_empty_open_block() {
         let mut blocks = BlockTracker::default();
-        let id = blocks.prompt_start(3);
+        let id = blocks.prompt_start(3, ClickMode::None);
         // The prompt is empty or in edit: skip, also when the input
         // wrapped and the cursor sits below the command row.
         assert!(skip_empty_open_block(&blocks, id, 3));
@@ -2510,8 +2686,8 @@ mod tests {
     #[test]
     fn toggle_skips_only_the_open_block() {
         let mut blocks = BlockTracker::default();
-        let first = blocks.prompt_start(0);
-        let second = blocks.prompt_start(3);
+        let first = blocks.prompt_start(0, ClickMode::None);
+        let second = blocks.prompt_start(3, ClickMode::None);
         // The interrupted first block is not open: allow.
         assert!(!skip_empty_open_block(&blocks, first, 3));
         assert!(skip_empty_open_block(&blocks, second, 3));
@@ -2758,5 +2934,222 @@ mod tests {
         assert_eq!(percent_encode("x=y&z"), "x%3Dy%26z");
         // Non-ASCII text encodes its UTF-8 bytes.
         assert_eq!(percent_encode("é"), "%C3%A9");
+    }
+
+    /// Builds a row of `cols` cells with the given text and wrap
+    /// flag. The cells the text does not use stay blank.
+    fn input_row(text: &str, cols: usize, wrapped: bool) -> Row {
+        let mut row = Row::new(cols);
+        for (cell, character) in row.cells.iter_mut().zip(text.chars()) {
+            cell.text = character.to_string();
+        }
+        row.wrapped = wrapped;
+        row
+    }
+
+    /// Seven rows of 20 cells. Row 5 holds a prompt "$ " and the
+    /// input "echo hello world"; it wraps onto row 6, which holds
+    /// "more". The input starts at cell (5, 2): linear index 102.
+    fn click_rows() -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..5).map(|_| Row::new(20)).collect();
+        rows.push(input_row("$ echo hello world", 20, true));
+        rows.push(input_row("more", 20, false));
+        rows
+    }
+
+    #[test]
+    fn click_right_on_the_same_row() {
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (5, 10), (5, 14)),
+            Some((false, 4))
+        );
+    }
+
+    #[test]
+    fn click_left_on_the_same_row() {
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (5, 10), (5, 3)),
+            Some((true, 7))
+        );
+    }
+
+    #[test]
+    fn click_on_a_wrapped_continuation_row() {
+        // The count includes the rest of row 5 from the cursor.
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (5, 10), (6, 2)),
+            Some((false, 12))
+        );
+    }
+
+    #[test]
+    fn click_left_over_a_wrap() {
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (6, 2), (5, 8)),
+            Some((true, 14))
+        );
+    }
+
+    #[test]
+    fn click_outside_the_input_region_is_none() {
+        let rows = click_rows();
+        // Above the input row, and below the end of the wrapped
+        // chain (row 6 does not wrap, so the region ends there).
+        assert_eq!(click_move_keys(&rows, 102, (5, 10), (4, 5)), None);
+        assert_eq!(click_move_keys(&rows, 102, (5, 10), (7, 0)), None);
+        // A cursor outside the region gives no move.
+        assert_eq!(click_move_keys(&rows, 102, (4, 5), (5, 10)), None);
+    }
+
+    #[test]
+    fn click_on_the_prompt_text_is_none() {
+        // The prompt cells left of the input start are not input.
+        let rows = click_rows();
+        assert_eq!(click_move_keys(&rows, 102, (5, 10), (5, 1)), None);
+    }
+
+    #[test]
+    fn click_past_the_input_end_clamps_to_the_end() {
+        // Row 6 ends at cell 4; a click at cell 15 moves to the end.
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (6, 0), (6, 15)),
+            Some((false, 4))
+        );
+    }
+
+    #[test]
+    fn click_at_the_cursor_moves_zero_cells() {
+        let rows = click_rows();
+        assert_eq!(
+            click_move_keys(&rows, 102, (5, 10), (5, 10)),
+            Some((false, 0))
+        );
+    }
+
+    #[test]
+    fn empty_input_clamps_to_the_input_start() {
+        let rows: Vec<Row> = (0..5)
+            .map(|_| Row::new(20))
+            .chain([input_row("$ ", 20, false)])
+            .collect();
+        assert_eq!(
+            click_move_keys(&rows, 102, (5, 2), (5, 10)),
+            Some((false, 0))
+        );
+    }
+
+    /// A terminal with a `cl=line` prompt ("$ ") and `input` as the
+    /// typed text. The command did not run yet.
+    fn prompt_terminal(rows: usize, cols: usize, input: &str) -> Terminal {
+        let mut terminal = Terminal::new(rows, cols, 100);
+        terminal.feed(b"\x1b]133;A;cl=line\x07$ \x1b]133;B\x07", 0);
+        terminal.feed(input.as_bytes(), 1);
+        terminal
+    }
+
+    #[test]
+    fn click_move_sends_left_arrows() {
+        let terminal = prompt_terminal(24, 20, "echo hello");
+        // The cursor is at (0, 12); a click at (0, 5) moves 7 left.
+        assert_eq!(
+            click_move_bytes(&terminal, (0, 5)),
+            Some(b"\x1b[D".repeat(7))
+        );
+    }
+
+    #[test]
+    fn click_move_sends_application_cursor_keys() {
+        let mut terminal = prompt_terminal(24, 20, "echo hello");
+        terminal.modes_mut().application_cursor = true;
+        assert_eq!(
+            click_move_bytes(&terminal, (0, 5)),
+            Some(b"\x1bOD".repeat(7))
+        );
+    }
+
+    #[test]
+    fn click_move_sends_right_arrows_from_a_moved_cursor() {
+        let mut terminal = prompt_terminal(24, 20, "echo hello");
+        // The shell echoes two left moves: the cursor sits at (0, 10).
+        terminal.feed(b"\x1b[D\x1b[D", 2);
+        assert_eq!(
+            click_move_bytes(&terminal, (0, 11)),
+            Some(b"\x1b[C".to_vec())
+        );
+        // A click past the input end clamps to the end (0, 12).
+        assert_eq!(
+            click_move_bytes(&terminal, (0, 19)),
+            Some(b"\x1b[C".repeat(2))
+        );
+    }
+
+    #[test]
+    fn click_move_walks_wrapped_rows() {
+        let terminal = prompt_terminal(24, 10, "echo hello x");
+        // The input wraps to row 1; the cursor sits at (1, 4).
+        assert_eq!(
+            click_move_bytes(&terminal, (0, 8)),
+            Some(b"\x1b[D".repeat(6))
+        );
+        assert_eq!(
+            click_move_bytes(&terminal, (1, 2)),
+            Some(b"\x1b[D".repeat(2))
+        );
+    }
+
+    #[test]
+    fn click_move_ignores_clicks_outside_the_region() {
+        let terminal = prompt_terminal(24, 10, "echo hello x");
+        // The prompt text is not input.
+        assert_eq!(click_move_bytes(&terminal, (0, 1)), None);
+        // Below the end of the input.
+        assert_eq!(click_move_bytes(&terminal, (2, 0)), None);
+    }
+
+    #[test]
+    fn click_move_needs_cl_line() {
+        let mut terminal = Terminal::new(24, 20, 100);
+        terminal.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo hello", 0);
+        assert_eq!(click_move_bytes(&terminal, (0, 5)), None);
+    }
+
+    #[test]
+    fn click_move_stops_when_the_command_runs() {
+        let mut terminal = prompt_terminal(24, 20, "echo hello");
+        terminal.feed(b"\x1b]133;C;cmdline=echo%20hello\x07\r\n", 2);
+        assert_eq!(click_move_bytes(&terminal, (0, 5)), None);
+    }
+
+    #[test]
+    fn click_move_stops_when_the_program_tracks_the_mouse() {
+        let mut terminal = prompt_terminal(24, 20, "echo hello");
+        terminal.modes_mut().mouse_tracking = MouseTracking::Normal;
+        assert_eq!(click_move_bytes(&terminal, (0, 5)), None);
+    }
+
+    #[test]
+    fn click_move_stops_on_the_alternate_screen() {
+        let mut terminal = prompt_terminal(24, 20, "echo hello");
+        terminal.screens_mut().enter_alternate(true);
+        assert_eq!(click_move_bytes(&terminal, (0, 5)), None);
+    }
+
+    #[test]
+    fn click_move_stops_on_a_scrolled_view() {
+        let mut terminal = Terminal::new(6, 20, 100);
+        // Completed output rows push content into the scrollback.
+        terminal.feed(
+            b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+            0,
+        );
+        terminal.feed(b"\x1b]133;A;cl=line\x07$ \x1b]133;B\x07echo hello", 1);
+        terminal.scroll_view(-2);
+        assert!(terminal.view_offset() > 0);
+        assert_eq!(click_move_bytes(&terminal, (5, 5)), None);
     }
 }

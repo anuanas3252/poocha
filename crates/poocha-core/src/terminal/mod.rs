@@ -11,7 +11,7 @@ pub mod screen;
 pub mod scrollback;
 pub mod style;
 
-pub use block::{BlockTracker, CommandBlock};
+pub use block::{BlockTracker, ClickMode, CommandBlock};
 pub use cell::{Cell, CellWidth, Row};
 pub use grid::{Cursor, Grid, PrintOptions};
 pub use keyboard::{KeyboardSetMode, KittyKeyboard};
@@ -402,11 +402,20 @@ impl Terminal {
         let row = self.scrollback.total_pushed() + self.screens.active().cursor().row;
         match prompt.action {
             SemanticAction::PromptStart => {
-                let id = self.blocks.prompt_start(row);
+                // `cl=line`: the readline cursor moves with arrow
+                // keys, so the app can move it on a click.
+                let click_mode = match semantic_option(&prompt.options, "cl") {
+                    Some("line") => ClickMode::Line,
+                    _ => ClickMode::None,
+                };
+                let id = self.blocks.prompt_start(row, click_mode);
                 self.screens.active_mut().set_block_id(Some(id));
             }
             SemanticAction::InputStart => {
-                self.blocks.input_start(row);
+                // The input starts at the cursor: the column is the
+                // click-to-move start of the input region.
+                let col = self.screens.active().cursor().col;
+                self.blocks.input_start(row, col);
                 let id = self.blocks.open_id();
                 self.screens.active_mut().set_block_id(id);
             }
