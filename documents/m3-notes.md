@@ -101,8 +101,13 @@ block UI, scrolling, and the sticky command header. The plan is
   development builds.
 - The config key `shell-integration = on|off` turns the injection on
   or off. The default is `on`.
-- A selected block shows a stripe highlight on its rows. The click
-  select uses `cl=line` only (whole lines, no cell ranges).
+- A block's stripe shows its state: gray while it runs, green on
+  exit 0, red on a failure. A click on the stripe toggles collapse.
+  The block menu has the copy and re-run actions. Full text selection
+  comes in a later plan (M3-D).
+- Click to move cursor (feature 58) supports the `cl=line` mode only.
+  The `click_events` modes (SGR mouse events to the shell) are a
+  follow-up.
 - The sticky command header pins the command row of the active block
   at the top of the pane when the row scrolls off. `sticky_block` in
   `app.rs` takes `pushed` (`Scrollback::total_pushed`), not the
@@ -126,8 +131,6 @@ block UI, scrolling, and the sticky command header. The plan is
 - "Copy command" includes the prompt text of the command row.
 - "Copy error" copies the whole output, not only the failed lines.
 - The collapse chevron is a square placeholder, not a real glyph.
-- A `Terminal::top_visible_row` helper could replace the manual
-  history-index math in the app.
 - The start time on Windows is UTC, not local time.
 - The renderer can hang under RustDesk (the M2 render-on-main-thread
   deviation). A stuck instance needs a restart.
