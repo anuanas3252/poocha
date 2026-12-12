@@ -537,9 +537,9 @@ impl WindowEntry {
             let Some(pane) = self.panes.get_mut(pane_id) else {
                 continue;
             };
-            // One lock for the snapshot and the block states of the
-            // visible rows.
-            let (snapshot, block_status) = {
+            // One lock for the snapshot, the block states of the
+            // visible rows, and the sticky command row.
+            let (snapshot, block_status, sticky_row) = {
                 let terminal = pane.terminal.lock().expect("terminal mutex");
                 let snapshot = terminal.snapshot();
                 // The exit status of each block that owns a visible
@@ -552,7 +552,17 @@ impl WindowEntry {
                         });
                     }
                 }
-                (snapshot, status)
+                // The sticky command header (feature 59): the command
+                // row of the block that owns the top visible row,
+                // when that row scrolled above the view.
+                let sticky = sticky_block(
+                    &snapshot.rows,
+                    terminal.blocks(),
+                    terminal.scrollback().total_pushed(),
+                    snapshot.view_offset,
+                )
+                .and_then(|id| terminal.block_command_row(id));
+                (snapshot, status, sticky)
             };
             let origin = (
                 rect.x as f32 * metrics.cell_width,
@@ -604,6 +614,20 @@ impl WindowEntry {
                     MARKER_SIZE,
                     stripe_color(*status),
                 ));
+            }
+            // The sticky command header draws on top of the pane
+            // content at the pane origin: a solid background quad
+            // first, so the row under it does not show through, then
+            // the command row's cells.
+            if let Some(row) = &sticky_row {
+                pane_quads.push(pane.frame.solid_quad(
+                    origin.0,
+                    origin.1,
+                    rect.cols as f32 * metrics.cell_width,
+                    metrics.cell_height,
+                    self.theme.background,
+                ));
+                pane_quads.extend(pane.frame.build_row(row, &self.theme, origin));
             }
             quads.extend(pane_quads);
         }
@@ -1906,6 +1930,29 @@ fn block_id_at(rows: &[Row], cell_row: usize) -> Option<u64> {
     rows.get(cell_row).and_then(|row| row.block_id)
 }
 
+/// The block whose command row sticks to the top of the pane, if any
+/// (feature 59): the block that owns the top visible row (`rows[0]`),
+/// when its command row scrolled above the view. `rows` are the
+/// visible snapshot rows and `view_offset` is the snapshot view
+/// offset. `pushed` is the scrollback `total_pushed` count:
+/// `pushed - view_offset` is the first visible row in the absolute
+/// history space of `CommandBlock::command_row`, so the comparison
+/// stays correct after the scrollback drops rows. Returns `None` when
+/// the top row has no block, or when the command row is in the view
+/// (the live view with a visible command row, or the alternate
+/// screen, whose rows have no block ids).
+fn sticky_block(
+    rows: &[Row],
+    blocks: &BlockTracker,
+    pushed: usize,
+    view_offset: usize,
+) -> Option<u64> {
+    let id = rows.first()?.block_id?;
+    let block = blocks.get(id)?;
+    let top = pushed.saturating_sub(view_offset);
+    (block.command_row < top).then_some(id)
+}
+
 /// The cursor row as an absolute history row (the same space as
 /// `CommandBlock::command_row`).
 fn cursor_absolute(terminal: &Terminal) -> usize {
@@ -3151,5 +3198,98 @@ mod tests {
         terminal.scroll_view(-2);
         assert!(terminal.view_offset() > 0);
         assert_eq!(click_move_bytes(&terminal, (5, 5)), None);
+    }
+
+    /// A terminal of `rows` lines with one completed block ("seq")
+    /// and `lines` numbered output lines. `limit` is the scrollback
+    /// limit.
+    fn sticky_terminal(rows: usize, limit: usize, lines: usize) -> Terminal {
+        let mut terminal = Terminal::new(rows, 30, limit);
+        terminal.feed(b"\x1b]133;A\x07$ ", 0);
+        terminal.feed(b"\x1b]133;B\x07seq", 1);
+        terminal.feed(b"\x1b]133;C;cmdline=seq\x07\r\n", 10);
+        for index in 1..=lines {
+            terminal.feed(format!("{index}\r\n").as_bytes(), 11);
+        }
+        terminal.feed(b"\x1b]133;D;0\x07", 30);
+        terminal
+    }
+
+    /// Calls `sticky_block` with the values of a fresh snapshot.
+    fn sticky(terminal: &Terminal) -> Option<u64> {
+        let snapshot = terminal.snapshot();
+        sticky_block(
+            &snapshot.rows,
+            terminal.blocks(),
+            terminal.scrollback().total_pushed(),
+            snapshot.view_offset,
+        )
+    }
+
+    #[test]
+    fn sticky_block_is_none_without_blocks() {
+        let mut terminal = Terminal::new(8, 30, 100);
+        terminal.feed(b"one\r\ntwo\r\n", 0);
+        assert_eq!(sticky(&terminal), None);
+    }
+
+    #[test]
+    fn sticky_block_is_none_when_the_command_row_is_visible() {
+        // Short output: nothing scrolled off, so the live view shows
+        // the command row. No pin.
+        let terminal = sticky_terminal(8, 100, 2);
+        let id = terminal.blocks().blocks()[0].id;
+        assert_eq!(terminal.snapshot().rows[0].block_id, Some(id));
+        assert_eq!(sticky(&terminal), None);
+    }
+
+    #[test]
+    fn sticky_block_pins_the_command_row_that_scrolled_off() {
+        // 20 output lines on an 8-row screen push the command row
+        // into the scrollback. The live view pins it (feature 59).
+        let terminal = sticky_terminal(8, 100, 20);
+        let id = terminal.blocks().blocks()[0].id;
+        assert!(!terminal.scrollback().is_empty());
+        assert_eq!(terminal.snapshot().rows[0].block_id, Some(id));
+        assert_eq!(sticky(&terminal), Some(id));
+    }
+
+    #[test]
+    fn sticky_block_stays_pinned_on_a_scrolled_view() {
+        let mut terminal = sticky_terminal(8, 100, 20);
+        let id = terminal.blocks().blocks()[0].id;
+        terminal.scroll_view(-5);
+        assert!(terminal.view_offset() == 5);
+        assert_eq!(sticky(&terminal), Some(id));
+        // Scrolled to the top: the command row is the top row, so
+        // nothing pins.
+        terminal.scroll_view(isize::MIN + 1);
+        assert_eq!(sticky(&terminal), None);
+    }
+
+    #[test]
+    fn sticky_block_uses_history_rows_after_scrollback_overflow() {
+        // The scrollback limit is 10 and more than 10 rows scrolled
+        // off, so the scrollback dropped rows. The block command row
+        // is an absolute history row; the comparison must still work.
+        let mut terminal = Terminal::new(8, 30, 10);
+        for index in 0..10 {
+            terminal.feed(format!("plain {index}\r\n").as_bytes(), 0);
+        }
+        terminal.feed(b"\x1b]133;A\x07$ ", 1);
+        terminal.feed(b"\x1b]133;B\x07seq", 2);
+        terminal.feed(b"\x1b]133;C;cmdline=seq\x07\r\n", 3);
+        for index in 1..=12 {
+            terminal.feed(format!("{index}\r\n").as_bytes(), 4);
+        }
+        terminal.feed(b"\x1b]133;D;0\x07", 5);
+        let id = terminal.blocks().blocks()[0].id;
+        let pushed = terminal.scrollback().total_pushed();
+        assert_eq!(terminal.scrollback().len(), 10);
+        assert!(pushed > 10);
+        // The command row is still in the scrollback, above the view.
+        let command_row = terminal.blocks().get(id).unwrap().command_row;
+        assert!(command_row >= pushed - 10);
+        assert_eq!(sticky(&terminal), Some(id));
     }
 }

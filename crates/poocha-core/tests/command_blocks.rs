@@ -52,6 +52,42 @@ fn snapshot_lists_the_visible_command_rows() {
 }
 
 #[test]
+fn block_command_row_reads_the_screen_row() {
+    let mut terminal = Terminal::new(6, 30, 20);
+    let id = complete_block(&mut terminal, "ok\r\n");
+    let row = terminal.block_command_row(id).expect("command row");
+    assert!(row.text().contains("make"));
+    assert_eq!(row.block_id, Some(id));
+}
+
+#[test]
+fn block_command_row_reads_the_scrollback_row() {
+    // 10 output lines on a 6-row screen push the command row into
+    // the scrollback.
+    let mut terminal = Terminal::new(6, 30, 20);
+    let id = complete_block(
+        &mut terminal,
+        "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n",
+    );
+    assert!(!terminal.scrollback().is_empty());
+    let row = terminal.block_command_row(id).expect("command row");
+    assert!(row.text().contains("make"));
+}
+
+#[test]
+fn block_command_row_is_none_for_unknown_and_dropped_rows() {
+    let mut terminal = Terminal::new(6, 30, 5);
+    assert!(terminal.block_command_row(99).is_none());
+    // The 5-row scrollback cannot hold the command row after this
+    // output.
+    let id = complete_block(
+        &mut terminal,
+        "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n",
+    );
+    assert!(terminal.block_command_row(id).is_none());
+}
+
+#[test]
 fn resize_preserves_block_boundaries() {
     let mut terminal = Terminal::new(6, 30, 20);
     let id = complete_block(&mut terminal, "abcdefghijklmno\r\n");

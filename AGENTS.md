@@ -214,6 +214,7 @@ crates/poocha-window/        the winit layer: window, key and mouse encoding
 crates/poocha-ui/            the egui UI: tab bar, overlays, dialogs, IME preedit
 crates/poocha-config/        the config file layer (basic M2 config)
 crates/poocha/               the binary: windows, tabs, splits, panes, threads, crash hook
+shell-integration/           the bash, zsh, and PowerShell integration scripts
 benchmarks/                  protocol, scripts, and benchmark results
 terminfo/                    the poocha terminfo source
 .github/workflows/ci.yml     CI for Linux, macOS, and Windows
@@ -235,6 +236,11 @@ documents/                   PRD.md, analyses, M1 notes, M2 spikes, M3 notes
   keybindings, the design decisions, and the follow-ups are in
   `documents/m3-notes.md`. macOS and Windows manual runs of the new
   windowing are still open.
+- M3-B (shell integration and command blocks) is done on Linux. The
+  shell-integration scripts live in `shell-integration/`. The new
+  config key is `shell-integration = on|off` (default on). The
+  keybindings, the design decisions, and the follow-ups are in the
+  M3-B section of `documents/m3-notes.md`.
 - The M2 crates: `poocha-config`, `poocha-pty`, `poocha-font`,
   `poocha-render`, `poocha-window`, `poocha-ui`, and the binary
   `poocha`. poocha-core got mouse modes (1000/1002/1003, SGR 1006)

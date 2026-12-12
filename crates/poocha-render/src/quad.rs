@@ -159,7 +159,7 @@ impl FrameBuilder {
         let mut decorations = Vec::new();
         for (row_index, row) in snapshot.rows.iter().enumerate() {
             let y = row_index as f32 * self.metrics.cell_height;
-            self.build_row(row, y, theme, &mut quads, &mut decorations);
+            self.build_row_at(row, y, theme, &mut quads, &mut decorations);
         }
         quads.extend(decorations);
         if cursor {
@@ -173,7 +173,22 @@ impl FrameBuilder {
         quads
     }
 
-    fn build_row(
+    /// Builds the quads for one row at `origin` (window pixels), in
+    /// draw order: backgrounds, then glyphs and decorations. The app
+    /// uses it for the sticky command header (feature 59).
+    pub fn build_row(&mut self, row: &Row, theme: &Theme, origin: (f32, f32)) -> Vec<Quad> {
+        let mut quads = Vec::with_capacity(row.cells.len());
+        let mut decorations = Vec::new();
+        self.build_row_at(row, 0.0, theme, &mut quads, &mut decorations);
+        quads.extend(decorations);
+        for quad in &mut quads {
+            quad.x += origin.0;
+            quad.y += origin.1;
+        }
+        quads
+    }
+
+    fn build_row_at(
         &mut self,
         row: &Row,
         y: f32,

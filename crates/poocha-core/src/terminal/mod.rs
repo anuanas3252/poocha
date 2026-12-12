@@ -652,6 +652,28 @@ impl Terminal {
             .is_none_or(|block| !block.collapsed || block.command_row == absolute + dropped)
     }
 
+    /// A copy of the command row of the block `id`, for the sticky
+    /// command header (feature 59). The command row is an absolute
+    /// history row (see `CommandBlock::command_row`); `dropped`
+    /// converts it to the combined index of the scrollback and the
+    /// primary screen. Looks on the primary screen first, then in
+    /// the scrollback. Returns `None` when the block is unknown or
+    /// the row fell out of the scrollback.
+    pub fn block_command_row(&self, id: u64) -> Option<Row> {
+        let block = self.blocks.get(id)?;
+        let scrollback_len = self.scrollback.len();
+        let dropped = self.scrollback.total_pushed() - scrollback_len;
+        let combined = block.command_row.checked_sub(dropped)?;
+        if combined >= scrollback_len {
+            self.screens
+                .primary()
+                .row(combined - scrollback_len)
+                .cloned()
+        } else {
+            self.scrollback.rows().get(combined).cloned()
+        }
+    }
+
     pub fn row_text(&self, row: usize) -> String {
         self.screens
             .active()

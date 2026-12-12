@@ -170,6 +170,27 @@ fn solid_quad_uses_the_atlas_white_pixel() {
 }
 
 #[test]
+fn build_row_matches_build_for_the_same_row() {
+    let mut builder = builder();
+    let snapshot = snapshot("hello");
+    let theme = theme();
+    let row = snapshot.rows[0].clone();
+    let quads = builder.build_row(&row, &theme, (100.0, 50.0));
+    // Every quad sits at or below the origin and inside the row.
+    assert!(quads.len() >= 5, "quads: {}", quads.len());
+    let height = builder.metrics().cell_height;
+    for quad in &quads {
+        assert!(quad.x >= 100.0);
+        assert!(quad.y >= 50.0);
+        assert!(quad.y < 50.0 + height);
+    }
+    // A one-row snapshot through `build` at the same origin gives the
+    // same quads (no cursor).
+    let full = builder.build(&snapshot, &theme, false, (100.0, 50.0));
+    assert_eq!(quads, full);
+}
+
+#[test]
 fn shared_builders_share_the_atlas() {
     let builder = builder();
     let mut a = builder.share();

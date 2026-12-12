@@ -68,3 +68,69 @@ instead (see the table). Ctrl+Tab is free and can be added later.
 - Mouse drag across pane borders follows the cursor: motion events
   go to the pane under the cursor, not to the pane where the drag
   started.
+
+# M3-B notes: shell integration and command blocks
+
+This section records the M3-B work: shell integration, the command
+block UI, scrolling, and the sticky command header. The plan is
+`docs/superpowers/plans/2026-12-10-m3b-shell-integration.md`.
+
+## M3-B keybindings
+
+| Action | Key |
+| --- | --- |
+| Scroll one page up | Shift+PageUp |
+| Scroll one page down | Shift+PageDown |
+| Jump to the top | Ctrl+Shift+Home |
+| Jump to the bottom | Ctrl+Shift+End |
+| Jump to the previous prompt | Ctrl+Shift+Up |
+| Jump to the next prompt | Ctrl+Shift+Down |
+| Collapse or expand the block | Ctrl+Shift+X |
+| Open the block menu | Ctrl+Shift+M |
+
+## M3-B design decisions
+
+- Shell integration injects the startup files for bash, zsh, and
+  PowerShell. bash gets `--rcfile` injection that sources the user's
+  own `~/.bashrc` first. poocha does not inject for bash 3.x, for
+  `bash -c`, or for login shells. zsh uses the ZDOTDIR trick: a
+  temporary directory with a `.zshrc` that sources the user's zshrc.
+  PowerShell gets `-NoExit -Command` with the integration script.
+- Resource resolution order: `$POOCHA_RESOURCES_DIR`, then
+  `<exe>/../share/poocha`, then the `CARGO_MANIFEST_DIR` fallback for
+  development builds.
+- The config key `shell-integration = on|off` turns the injection on
+  or off. The default is `on`.
+- A selected block shows a stripe highlight on its rows. The click
+  select uses `cl=line` only (whole lines, no cell ranges).
+- The sticky command header pins the command row of the active block
+  at the top of the pane when the row scrolls off. `sticky_block` in
+  `app.rs` takes `pushed` (`Scrollback::total_pushed`), not the
+  scrollback length. The block rows are absolute history indexes, so
+  the length alone cannot express the comparison after scrollback
+  overflow. A unit test proves the brief's `scrollback_len` math
+  would fail.
+- The sticky header draws one background quad in the theme background
+  color, then the command row with `FrameBuilder::build_row`.
+  `Terminal::block_command_row` resolves a block id to its command
+  row in the screen or the scrollback.
+
+## M3-B follow-ups
+
+- The PowerShell integration script is not verified on Windows. The
+  `` `e `` escape does not exist in Windows PowerShell 5.1, and the
+  `$global:?` semantics are unknown. Verify and fix on Windows.
+- zsh and PowerShell send no command line in OSC 133, so the sticky
+  header and the copy actions use the row text there.
+- The click select counts cells, not graphemes.
+- "Copy command" includes the prompt text of the command row.
+- "Copy error" copies the whole output, not only the failed lines.
+- The collapse chevron is a square placeholder, not a real glyph.
+- A `Terminal::top_visible_row` helper could replace the manual
+  history-index math in the app.
+- The start time on Windows is UTC, not local time.
+- The renderer can hang under RustDesk (the M2 render-on-main-thread
+  deviation). A stuck instance needs a restart.
+- The mouse wheel scroll is not end-to-end verified.
+- The touchpad wheel sends a different event cadence on the program
+  path; this is not tuned.
