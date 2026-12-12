@@ -119,14 +119,36 @@ block UI, scrolling, and the sticky command header. The plan is
   color, then the command row with `FrameBuilder::build_row`.
   `Terminal::block_command_row` resolves a block id to its command
   row in the screen or the scrollback.
+- Block "select" (feature 56): the selected block is the block
+  menu's implicit target (a right press on a block row, or
+  Ctrl+Shift+M). There is no selection state and no highlight. A
+  separate selection highlight is dropped until the M3-D
+  text-selection work. This supersedes the plan's "click a stripe to
+  highlight" line (2026-12-12, controller decision).
 
 ## M3-B follow-ups
 
 - The PowerShell integration script is not verified on Windows. The
   `` `e `` escape does not exist in Windows PowerShell 5.1, and the
-  `$global:?` semantics are unknown. Verify and fix on Windows.
-- zsh and PowerShell send no command line in OSC 133, so the sticky
-  header and the copy actions use the row text there.
+  `$global:?` semantics are unknown. Verify and fix on Windows. The
+  new `cmdline=` C mark in the Enter handler (PSReadLine
+  `GetBufferState`) is part of this unverified script.
+- bash with `HISTCONTROL=ignorespace` or `ignoreboth`: a command with
+  a leading space gets no history entry, so it gets no D mark (the
+  block stays "running"). Its C mark can carry the previous command
+  as cmdline, so a re-run would run the wrong command. Known
+  limitation.
+- bash 3.2 (the macOS default bash) gets only the A marks and OSC 7.
+  It has no PS0, so it sends no C and D marks: the blocks stay gray
+  and carry no command line. The injection cannot detect the bash
+  version.
+- The zsh `__poocha_precmd` runs after the user's precmd hooks, so
+  `$?` can reflect a user hook instead of the user's command.
+- The sticky header overlays pane row 0: one content row is hidden
+  under the pin.
+- `BlockTracker.blocks` grows without bound in long sessions.
+- Re-run has no "shell is at a prompt" guard: a re-run while a
+  program reads stdin types the command into that program.
 - The click select counts cells, not graphemes.
 - "Copy command" includes the prompt text of the command row.
 - "Copy error" copies the whole output, not only the failed lines.

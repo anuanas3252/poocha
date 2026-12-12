@@ -303,16 +303,22 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).trim().parse().ok()
         }
 
-        /// Runs the shell through `inject`, sends `true` and `false`,
-        /// and checks the blocks and the OSC 7 report. HOME is a temp
-        /// directory, so the user's own startup files do not run.
-        fn check_shell(shell: &str) {
+        /// Runs the shell through `inject` in a temp HOME, sends the
+        /// input, and checks the blocks, the OSC 7 report, and the
+        /// output markers. `home_files` are startup files in the temp
+        /// HOME (name, content). The shell must source them through
+        /// the injection, so their output markers prove the user's
+        /// real startup files survive.
+        fn check_shell(shell: &str, home_files: &[(&str, &str)], input: &[u8], markers: &[&str]) {
             let Some(resources) = resources_dir() else {
                 return;
             };
             let home = std::env::temp_dir()
                 .join(format!("poocha-shell-test-{}-{shell}", std::process::id()));
             std::fs::create_dir_all(&home).expect("make the test HOME");
+            for (name, content) in home_files {
+                std::fs::write(home.join(name), content).expect("write the startup file");
+            }
             let command = inject(
                 Command {
                     program: OsString::from(shell),
@@ -339,10 +345,11 @@ mod tests {
                     }
                 }
             });
-            pty.write_all(b"true\nfalse\n").expect("write the commands");
+            pty.write_all(input).expect("write the commands");
 
             let mut terminal = Terminal::new(24, 80, 200);
             let mut got_cwd = false;
+            let mut captured = Vec::new();
             let deadline = Instant::now() + Duration::from_secs(15);
             let statuses = loop {
                 let statuses: Vec<Option<i32>> = terminal
@@ -351,15 +358,25 @@ mod tests {
                     .iter()
                     .map(|block| block.exit_status)
                     .collect();
-                if got_cwd && statuses.contains(&Some(0)) && statuses.contains(&Some(1)) {
+                let markers_seen = markers
+                    .iter()
+                    .all(|marker| String::from_utf8_lossy(&captured).contains(marker));
+                if got_cwd
+                    && statuses.contains(&Some(0))
+                    && statuses.contains(&Some(1))
+                    && markers_seen
+                {
                     break statuses;
                 }
                 if Instant::now() >= deadline {
                     pty.write_all(b"exit\n").ok();
-                    panic!("{shell}: no complete blocks; statuses: {statuses:?}, cwd: {got_cwd}");
+                    panic!(
+                        "{shell}: no complete blocks; statuses: {statuses:?}, cwd: {got_cwd}, markers seen: {markers_seen}"
+                    );
                 }
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(chunk) => {
+                        captured.extend_from_slice(&chunk);
                         for event in terminal.feed(&chunk, 0) {
                             if let TerminalEvent::WorkingDirectory(_) = event {
                                 got_cwd = true;
@@ -380,6 +397,13 @@ mod tests {
                 "{shell}: statuses {statuses:?}"
             );
             assert!(got_cwd, "{shell}: no OSC 7 working directory report");
+            let output = String::from_utf8_lossy(&captured);
+            for marker in markers {
+                assert!(
+                    output.contains(marker),
+                    "{shell}: no marker {marker:?} in the shell output"
+                );
+            }
 
             let _ = std::fs::remove_dir_all(&home);
         }
@@ -390,7 +414,7 @@ mod tests {
             if bash_major().is_none_or(|major| major < 5) {
                 return;
             }
-            check_shell("bash");
+            check_shell("bash", &[], b"true\nfalse\n", &[]);
         }
 
         #[test]
@@ -398,7 +422,19 @@ mod tests {
             if !on_path("zsh") {
                 return;
             }
-            check_shell("zsh");
+            // The user's real .zshrc must be sourced through the
+            // injection (a top-level `local` in the wrapper broke
+            // this). The variable and the alias exist only when the
+            // file ran.
+            check_shell(
+                "zsh",
+                &[(
+                    ".zshrc",
+                    "export POOCHA_TEST_USER_ZSHRC=loaded\nalias poocha_test_alias='print alias-works'\n",
+                )],
+                b"true\nfalse\nprint $POOCHA_TEST_USER_ZSHRC\npoocha_test_alias\n",
+                &["loaded", "alias-works"],
+            );
         }
     }
 }

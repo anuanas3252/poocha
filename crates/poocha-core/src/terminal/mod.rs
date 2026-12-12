@@ -425,7 +425,7 @@ impl Terminal {
                     .or_else(|| {
                         semantic_option(&prompt.options, "cmdline_url").and_then(percent_decode)
                     })
-                    .unwrap_or_else(|| self.row_text(row).trim_end().to_string());
+                    .unwrap_or_else(|| self.open_block_command_text());
                 self.blocks.output_start(row, time_ms, command);
                 let id = self.blocks.open_id();
                 self.screens.active_mut().set_block_id(id);
@@ -680,6 +680,21 @@ impl Terminal {
             .row(row)
             .map_or_else(String::new, Row::text)
     }
+
+    /// The fallback command text of the open block: the text of its
+    /// command row. The block's `command_row` is an absolute history
+    /// row, so `total_pushed` converts it to a screen row (the same
+    /// conversion as `prompt_rows`). Returns an empty string when
+    /// there is no open block or the row is not on the screen.
+    fn open_block_command_text(&self) -> String {
+        let Some(row) = self.blocks.open_input_row() else {
+            return String::new();
+        };
+        let Some(screen_row) = row.checked_sub(self.scrollback.total_pushed()) else {
+            return String::new();
+        };
+        self.row_text(screen_row).trim_end().to_string()
+    }
 }
 
 fn default_palette() -> [Color; 256] {
@@ -791,5 +806,20 @@ mod tests {
         terminal.set_current_hyperlink(link.clone());
         terminal.set_current_hyperlink(link);
         assert_eq!(terminal.hyperlink(0), Some("https://example.com"));
+    }
+
+    #[test]
+    fn output_start_fallback_reads_the_command_row_with_scrollback() {
+        // No cmdline option: the fallback reads the command row of
+        // the open block. With a non-empty scrollback the absolute
+        // history row is not the screen row (the old code read the
+        // wrong row and stored an empty command).
+        let mut terminal = Terminal::new(3, 20, 20);
+        terminal.feed(b"old1\r\nold2\r\nold3\r\n", 0);
+        assert!(!terminal.scrollback().is_empty());
+        terminal.feed(b"\x1b]133;A\x07$ ", 0);
+        terminal.feed(b"\x1b]133;B\x07make all", 1);
+        terminal.feed(b"\x1b]133;C\x07\r\n", 10);
+        assert_eq!(terminal.blocks().blocks()[0].command, "$ make all");
     }
 }

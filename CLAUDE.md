@@ -131,10 +131,11 @@ cargo run --release -p poocha-core --example parser_throughput
 POOCHA_VTTEST=/path/to/vttest cargo test -p poocha-core --test vttest
 ```
 
-Two tests pass with no check when a tool is missing. A pass does not prove that they ran:
+Some tests pass with no check when a tool is missing. A pass does not prove that they ran:
 
 - `tests/vttest.rs` runs on Unix only. It needs vttest at `$POOCHA_VTTEST` or on `PATH`. CI sets `POOCHA_VTTEST` on Linux and macOS, so the CI step fails if vttest is missing.
 - `tests/terminfo.rs` needs `tic` and `infocmp`.
+- The PTY-level shell-injection tests in `crates/poocha/src/shell_integration.rs` (Unix only) skip when bash or zsh is missing. CI has both shells on macOS, and bash on Linux.
 
 The `.gitignore` covers `cargo mutants` output, so mutation testing may be added later. It is not set up yet.
 

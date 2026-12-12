@@ -302,11 +302,22 @@ code. Write code comments in Simplified Technical English (see
 
 The M1 test suite has 70 tests. It covers the parser, grid,
 scrollback, modes, command blocks, protocol handlers, terminfo,
-deterministic random input, and one vttest screen.
+deterministic random input, and one vttest screen. The M3-B work added
+two core integration suites: `tests/viewport.rs` (the snapshot window
+and the view offset) and `tests/click_mode.rs` (OSC 133 `cl=line` and
+the click-to-move helpers).
 
 The binary and poocha-ui have unit tests for the M3-A windowing: the
 split tree, the tab strip, the tab bar geometry, and the keybinding
-matcher.
+matcher. The binary has more in-src unit tests for the M3-B work: the
+sticky header, the block menu actions, and the shell-injection
+rewrites.
+
+The binary also has PTY-level shell-injection tests in
+`crates/poocha/src/shell_integration.rs` (Unix only). A real bash or
+zsh runs the injected scripts, and a terminal core parses the output.
+Each test skips when the shell is missing, so a pass does not prove
+that it ran. CI has both shells on macOS, and bash on Linux.
 
 The core library has no I/O and no threads. Test code can use I/O.
 The vttest harness uses a Unix-only PTY through the audited `nix`

@@ -6,9 +6,16 @@ function global:__poocha_osc7 { [Console]::Write("`e]7;file://$([System.Net.Dns]
 $global:__poocha_cmd_running = $false
 $global:__poocha_last_id = $null
 
-# The Enter key sends the C mark before the line runs.
+# The Enter key sends the C mark before the line runs. The mark
+# carries the input line (percent-encoded for the cmdline option: `%`
+# first, then `;`, CR, LF, and ESC; the core decodes all `%XX`
+# pairs). GetBufferState gives the current input line.
 Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
-    [Console]::Write("`e]133;C`e\")
+    $buffer = ''
+    $cursor = 0
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$buffer, [ref]$cursor)
+    $cmd = $buffer -replace '%', '%25' -replace ';', '%3B' -replace "`r", '%0D' -replace "`n", '%0A' -replace "`e", '%1B'
+    [Console]::Write("`e]133;C;cmdline=$cmd`e\")
     $global:__poocha_cmd_running = $true
     [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
 }
